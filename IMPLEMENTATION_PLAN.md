@@ -209,3 +209,20 @@ Başarı kriterleri (Faz 1–2): gateway overhead p99 < ~1–2ms (aynı makine);
 ## 7. Proje Adı
 
 **PulseGW** (`pulsegw` binary / `pulsegw-*` crates).
+
+---
+
+## 8. Enterprise fazları (Faz 6+)
+
+Faz 1–5 tamamlandı / üretim iskeleti ayakta. Kurumsal adoption backlog’u ayrı tutulur:
+
+→ **[ENTERPRISE_BACKLOG.md](./ENTERPRISE_BACKLOG.md)** — epic/issue kırılımı, Admin API şeması, Q1–Q4 yol haritası.
+
+Kısa özet:
+
+| Faz | Epic’ler | Odak |
+|-----|----------|------|
+| 6 | E1 RBAC · E2 Audit · E3 Config Store · E4 Secrets | Yönetişim / compliance temeli |
+| 7 | E5 Tenancy · E6 Quotas · E7 GitOps approval | Self-service platform |
+| 8 | E8 WAF · E9 AI FinOps · E10 HA CP | Güvenlik + AI farklılaşması |
+| 9+ | E11 SAML/SCIM · E12 Compliance · E13 Air-gap/LTS | RFP / satış paketleri |

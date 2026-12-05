@@ -1888,6 +1888,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum 0.8.9",
+ "http-body-util",
  "jsonwebtoken",
  "metrics-exporter-prometheus",
  "pulsegw-config",
@@ -1896,9 +1897,12 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "serde_yaml",
  "tokio",
+ "tower 0.5.3",
  "tower-http",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

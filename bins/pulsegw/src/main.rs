@@ -135,10 +135,7 @@ async fn main() -> anyhow::Result<()> {
     spawn_config_watcher(state.clone(), cli.config.clone(), watch_secs);
 
     let listeners = config.listeners.clone();
-    let admin = AdminApp {
-        state: state.clone(),
-        metrics,
-    };
+    let admin = AdminApp::new(state.clone(), metrics);
 
     match cli.role {
         Role::All => {

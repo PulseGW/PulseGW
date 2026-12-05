@@ -35,8 +35,9 @@ Listener bind and `admin.address` are fixed at process start. Changing them on d
 | Field | Default | Notes |
 |-------|---------|--------|
 | `address` | `127.0.0.1:9180` | Use `0.0.0.0:9180` in containers |
-| `token` | `pulsegw-dev-token` | Static Bearer; override with `PULSEGW_ADMIN_TOKEN` |
+| `token` | `pulsegw-dev-token` | Static Bearer (= `superadmin`); override with `PULSEGW_ADMIN_TOKEN` |
 | `oidc` | omit | Optional IdP for Admin API / UI |
+| `rbac` | omit | Optional OIDC group→role map; see [RBAC](./rbac.md) |
 
 ### `admin.oidc`
 
@@ -48,7 +49,15 @@ Listener bind and `admin.address` are fixed at process start. Changing them on d
 | `audience` | Optional expected `aud` |
 | `scopes` | Default `openid profile` |
 
-See [Authentication](./authentication.md).
+### `admin.rbac`
+
+| Field | Notes |
+|-------|--------|
+| `claim` | JWT claim for groups/roles (default `groups`) |
+| `map` | Claim value → `viewer` \| `operator` \| `admin` \| `superadmin` |
+| `default_role` | When no map entry matches (default `viewer`) |
+
+See [Authentication](./authentication.md) and [RBAC & audit](./rbac.md).
 
 ## `consumers`
 

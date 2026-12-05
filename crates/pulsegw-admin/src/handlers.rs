@@ -1,7 +1,8 @@
 use std::sync::atomic::Ordering;
 
 use axum::extract::{Extension, Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pulsegw_config::{load_from_file, save_to_file};
 use pulsegw_core::{
@@ -10,6 +11,10 @@ use pulsegw_core::{
 use serde::Serialize;
 use tracing::{info, warn};
 
+use crate::audit::{self, with_audit_header};
+use crate::principal::AdminPrincipal;
+use crate::router::AdminAppState;
+use crate::store::{self, with_config_version_header};
 use crate::surface::AdminSurface;
 
 #[derive(Serialize)]
@@ -24,25 +29,53 @@ pub struct HealthResponse {
     pub writable: bool,
     /// `full` or `observability`.
     pub surface: &'static str,
+    /// Current versioned config revision (E3).
+    pub config_version: u64,
 }
 
 pub async fn health(
-    State(state): State<AppState>,
+    State(state): State<AdminAppState>,
     Extension(surface): Extension<AdminSurface>,
 ) -> Json<HealthResponse> {
-    let table = state.load_table();
+    let table = state.app.load_table();
     Json(HealthResponse {
         status: "ok",
         routes: table.routes.len(),
         upstreams: table.upstreams.len(),
-        consumers: state.consumers.load().len(),
-        persist_to_disk: state.persist_to_disk,
+        consumers: state.app.consumers.load().len(),
+        persist_to_disk: state.app.persist_to_disk,
         writable: surface == AdminSurface::Full,
         surface: match surface {
             AdminSurface::Full => "full",
             AdminSurface::Observability => "observability",
         },
+        config_version: state.store.current_version(),
     })
+}
+
+fn mutation_response(
+    state: &AdminAppState,
+    principal: &AdminPrincipal,
+    action: &str,
+    resource_type: &str,
+    resource_id: &str,
+    comment: &str,
+    response: Response,
+) -> Response {
+    let cfg = state.app.current_gateway_config();
+    let version = state
+        .store
+        .commit(&cfg, &principal.subject, Some(comment));
+    let event = audit::record_mutation(
+        principal,
+        &state.audit,
+        action,
+        resource_type,
+        resource_id,
+        "ok",
+    );
+    let response = with_audit_header(response, &event.id);
+    with_config_version_header(response, version)
 }
 
 #[derive(Serialize)]
@@ -75,8 +108,8 @@ impl From<&ListenerConfig> for ListenerView {
     }
 }
 
-pub async fn list_listeners(State(state): State<AppState>) -> Json<Vec<ListenerView>> {
-    let listeners = state.listeners.load();
+pub async fn list_listeners(State(state): State<AdminAppState>) -> Json<Vec<ListenerView>> {
+    let listeners = state.app.listeners.load();
     Json(listeners.iter().map(ListenerView::from).collect())
 }
 
@@ -85,8 +118,8 @@ pub async fn list_plugins() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "plugins": plugins }))
 }
 
-pub async fn list_routes(State(state): State<AppState>) -> Json<Vec<Route>> {
-    let table = state.load_table();
+pub async fn list_routes(State(state): State<AdminAppState>) -> Json<Vec<Route>> {
+    let table = state.app.load_table();
     let routes: Vec<Route> = table
         .route_order
         .iter()
@@ -96,10 +129,10 @@ pub async fn list_routes(State(state): State<AppState>) -> Json<Vec<Route>> {
 }
 
 pub async fn get_route(
-    State(state): State<AppState>,
+    State(state): State<AdminAppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Route>, (StatusCode, Json<serde_json::Value>)> {
-    let table = state.load_table();
+    let table = state.app.load_table();
     table
         .routes
         .get(&id)
@@ -113,11 +146,16 @@ pub async fn get_route(
 }
 
 pub async fn upsert_route(
-    State(state): State<AppState>,
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
     Json(route): Json<Route>,
-) -> Result<(StatusCode, Json<Route>), (StatusCode, Json<serde_json::Value>)> {
-    let _guard = state.write_lock.lock().await;
-    let table = state.load_table();
+) -> Response {
+    if let Err(resp) = store::check_if_match(&headers, &state.store) {
+        return resp;
+    }
+    let _guard = state.app.write_lock.lock().await;
+    let table = state.app.load_table();
     let (mut routes, upstreams) = table.to_config_routes_upstreams();
     drop(table);
 
@@ -127,36 +165,63 @@ pub async fn upsert_route(
         routes.push(route.clone());
     }
 
-    rebuild_and_store(&state, routes, upstreams)?;
-    info!(route_id = %route.id, "route upserted");
-    Ok((StatusCode::OK, Json(route)))
+    if let Err(err) = rebuild_and_store(&state.app, routes, upstreams) {
+        return err.into_response();
+    }
+    let route_id = route.id.clone();
+    info!(route_id = %route_id, "route upserted");
+    mutation_response(
+        &state,
+        &principal,
+        "route.upsert",
+        "route",
+        &route_id,
+        &format!("upsert route {route_id}"),
+        (StatusCode::OK, Json(route)).into_response(),
+    )
 }
 
 pub async fn delete_route(
-    State(state): State<AppState>,
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
     Path(id): Path<String>,
-) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
-    let _guard = state.write_lock.lock().await;
-    let table = state.load_table();
+) -> Response {
+    if let Err(resp) = store::check_if_match(&headers, &state.store) {
+        return resp;
+    }
+    let _guard = state.app.write_lock.lock().await;
+    let table = state.app.load_table();
     let (mut routes, upstreams) = table.to_config_routes_upstreams();
     drop(table);
 
     let before = routes.len();
     routes.retain(|r| r.id != id);
     if routes.len() == before {
-        return Err((
+        return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error":"route not found"})),
-        ));
+        )
+            .into_response();
     }
 
-    rebuild_and_store(&state, routes, upstreams)?;
+    if let Err(err) = rebuild_and_store(&state.app, routes, upstreams) {
+        return err.into_response();
+    }
     info!(route_id = %id, "route deleted");
-    Ok(StatusCode::NO_CONTENT)
+    mutation_response(
+        &state,
+        &principal,
+        "route.delete",
+        "route",
+        &id,
+        &format!("delete route {id}"),
+        StatusCode::NO_CONTENT.into_response(),
+    )
 }
 
-pub async fn list_upstreams(State(state): State<AppState>) -> Json<Vec<Upstream>> {
-    let table = state.load_table();
+pub async fn list_upstreams(State(state): State<AdminAppState>) -> Json<Vec<Upstream>> {
+    let table = state.app.load_table();
     let (_, upstreams) = table.to_config_routes_upstreams();
     Json(upstreams)
 }
@@ -180,10 +245,10 @@ pub struct UpstreamPeersResponse {
 }
 
 pub async fn list_upstream_peers(
-    State(state): State<AppState>,
+    State(state): State<AdminAppState>,
     Path(id): Path<String>,
 ) -> Result<Json<UpstreamPeersResponse>, (StatusCode, Json<serde_json::Value>)> {
-    let table = state.load_table();
+    let table = state.app.load_table();
     let Some(up) = table.upstreams.get(&id) else {
         return Err((
             StatusCode::NOT_FOUND,
@@ -220,10 +285,26 @@ pub struct ReloadResponse {
 
 /// Reload gateway config from the on-disk YAML path (GitOps / external sync).
 pub async fn reload_config(
-    State(state): State<AppState>,
-) -> Result<Json<ReloadResponse>, (StatusCode, Json<serde_json::Value>)> {
-    let _guard = state.write_lock.lock().await;
-    reload_from_disk(&state).map(Json)
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = store::check_if_match(&headers, &state.store) {
+        return resp;
+    }
+    let _guard = state.app.write_lock.lock().await;
+    match reload_from_disk(&state.app) {
+        Ok(body) => mutation_response(
+            &state,
+            &principal,
+            "config.reload",
+            "config",
+            "disk",
+            "reload from disk",
+            (StatusCode::OK, Json(body)).into_response(),
+        ),
+        Err(err) => err.into_response(),
+    }
 }
 
 pub fn reload_from_disk(
@@ -288,10 +369,10 @@ pub fn reload_from_disk(
 }
 
 pub async fn get_upstream(
-    State(state): State<AppState>,
+    State(state): State<AdminAppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Upstream>, (StatusCode, Json<serde_json::Value>)> {
-    let table = state.load_table();
+    let table = state.app.load_table();
     let (_, upstreams) = table.to_config_routes_upstreams();
     upstreams
         .into_iter()
@@ -306,74 +387,112 @@ pub async fn get_upstream(
 }
 
 pub async fn upsert_upstream(
-    State(state): State<AppState>,
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
     Json(upstream): Json<Upstream>,
-) -> Result<(StatusCode, Json<Upstream>), (StatusCode, Json<serde_json::Value>)> {
-    let _guard = state.write_lock.lock().await;
-    let table = state.load_table();
+) -> Response {
+    if let Err(resp) = store::check_if_match(&headers, &state.store) {
+        return resp;
+    }
+    let _guard = state.app.write_lock.lock().await;
+    let table = state.app.load_table();
     let (routes, mut upstreams) = table.to_config_routes_upstreams();
     drop(table);
 
     if let Some(pos) = upstreams.iter().position(|u| u.id == upstream.id) {
-        // Preserve peer health by rebuilding; new PeerState starts healthy.
         upstreams[pos] = upstream.clone();
     } else {
         upstreams.push(upstream.clone());
     }
 
-    rebuild_and_store(&state, routes, upstreams)?;
-    info!(upstream_id = %upstream.id, "upstream upserted");
-    Ok((StatusCode::OK, Json(upstream)))
+    if let Err(err) = rebuild_and_store(&state.app, routes, upstreams) {
+        return err.into_response();
+    }
+    let upstream_id = upstream.id.clone();
+    info!(upstream_id = %upstream_id, "upstream upserted");
+    mutation_response(
+        &state,
+        &principal,
+        "upstream.upsert",
+        "upstream",
+        &upstream_id,
+        &format!("upsert upstream {upstream_id}"),
+        (StatusCode::OK, Json(upstream)).into_response(),
+    )
 }
 
 pub async fn delete_upstream(
-    State(state): State<AppState>,
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
     Path(id): Path<String>,
-) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
-    let _guard = state.write_lock.lock().await;
-    let table = state.load_table();
+) -> Response {
+    if let Err(resp) = store::check_if_match(&headers, &state.store) {
+        return resp;
+    }
+    let _guard = state.app.write_lock.lock().await;
+    let table = state.app.load_table();
     let (routes, mut upstreams) = table.to_config_routes_upstreams();
     drop(table);
 
     if routes.iter().any(|r| r.upstream_id == id) {
-        return Err((
+        return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({"error":"upstream still referenced by routes"})),
-        ));
+        )
+            .into_response();
     }
 
     let before = upstreams.len();
     upstreams.retain(|u| u.id != id);
     if upstreams.len() == before {
-        return Err((
+        return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error":"upstream not found"})),
-        ));
+        )
+            .into_response();
     }
 
-    rebuild_and_store(&state, routes, upstreams)?;
+    if let Err(err) = rebuild_and_store(&state.app, routes, upstreams) {
+        return err.into_response();
+    }
     info!(upstream_id = %id, "upstream deleted");
-    Ok(StatusCode::NO_CONTENT)
+    mutation_response(
+        &state,
+        &principal,
+        "upstream.delete",
+        "upstream",
+        &id,
+        &format!("delete upstream {id}"),
+        StatusCode::NO_CONTENT.into_response(),
+    )
 }
 
-pub async fn list_consumers(State(state): State<AppState>) -> Json<Vec<Consumer>> {
-    let mut consumers: Vec<Consumer> = state.consumers.load().values().cloned().collect();
+pub async fn list_consumers(State(state): State<AdminAppState>) -> Json<Vec<Consumer>> {
+    let mut consumers: Vec<Consumer> = state.app.consumers.load().values().cloned().collect();
     consumers.sort_by(|a, b| a.username.cmp(&b.username));
     Json(consumers)
 }
 
 pub async fn upsert_consumer(
-    State(state): State<AppState>,
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
     Json(consumer): Json<Consumer>,
-) -> Result<(StatusCode, Json<Consumer>), (StatusCode, Json<serde_json::Value>)> {
+) -> Response {
     if consumer.username.trim().is_empty() || consumer.api_key.trim().is_empty() {
-        return Err((
+        return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error":"username and api_key are required"})),
-        ));
+        )
+            .into_response();
     }
-    let _guard = state.write_lock.lock().await;
-    let mut consumers: Vec<Consumer> = state.consumers.load().values().cloned().collect();
+    if let Err(resp) = store::check_if_match(&headers, &state.store) {
+        return resp;
+    }
+    let _guard = state.app.write_lock.lock().await;
+    let mut consumers: Vec<Consumer> = state.app.consumers.load().values().cloned().collect();
     if let Some(pos) = consumers
         .iter()
         .position(|c| c.username == consumer.username)
@@ -382,34 +501,63 @@ pub async fn upsert_consumer(
     } else {
         consumers.push(consumer.clone());
     }
-    persist_full(&state, None, None, Some(consumers))?;
-    info!(username = %consumer.username, "consumer upserted");
-    Ok((StatusCode::OK, Json(consumer)))
+    if let Err(err) = persist_full(&state.app, None, None, Some(consumers)) {
+        return err.into_response();
+    }
+    let username = consumer.username.clone();
+    info!(username = %username, "consumer upserted");
+    mutation_response(
+        &state,
+        &principal,
+        "consumer.upsert",
+        "consumer",
+        &username,
+        &format!("upsert consumer {username}"),
+        (StatusCode::OK, Json(consumer)).into_response(),
+    )
 }
 
 pub async fn delete_consumer(
-    State(state): State<AppState>,
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
     Path(username): Path<String>,
-) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
-    let _guard = state.write_lock.lock().await;
-    let mut consumers: Vec<Consumer> = state.consumers.load().values().cloned().collect();
+) -> Response {
+    if let Err(resp) = store::check_if_match(&headers, &state.store) {
+        return resp;
+    }
+    let _guard = state.app.write_lock.lock().await;
+    let mut consumers: Vec<Consumer> = state.app.consumers.load().values().cloned().collect();
     let before = consumers.len();
     consumers.retain(|c| c.username != username);
     if consumers.len() == before {
-        return Err((
+        return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error":"consumer not found"})),
-        ));
+        )
+            .into_response();
     }
-    persist_full(&state, None, None, Some(consumers))?;
+    if let Err(err) = persist_full(&state.app, None, None, Some(consumers)) {
+        return err.into_response();
+    }
     info!(username = %username, "consumer deleted");
-    Ok(StatusCode::NO_CONTENT)
+    mutation_response(
+        &state,
+        &principal,
+        "consumer.delete",
+        "consumer",
+        &username,
+        &format!("delete consumer {username}"),
+        StatusCode::NO_CONTENT.into_response(),
+    )
 }
 
 /// Validate a WASM module path against the allowlist and report loadability.
 pub async fn register_wasm_stub(
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
     Json(body): Json<serde_json::Value>,
-) -> (StatusCode, Json<serde_json::Value>) {
+) -> Response {
     let path = body
         .get("module_path")
         .and_then(|v| v.as_str())
@@ -418,21 +566,38 @@ pub async fn register_wasm_stub(
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error":"module_path is required"})),
-        );
+        )
+            .into_response();
     }
     match pulsegw_plugins::resolve_module_path(path) {
-        Ok(resolved) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "status": "ok",
-                "module_path": resolved,
-                "hint": "attach via route plugin {\"name\":\"wasm\",\"config\":{\"module_path\":\"...\"}}"
-            })),
-        ),
+        Ok(resolved) => {
+            let resolved_str = resolved.display().to_string();
+            let event = audit::record_mutation(
+                &principal,
+                &state.audit,
+                "plugin.wasm.validate",
+                "wasm",
+                &resolved_str,
+                "ok",
+            );
+            with_audit_header(
+                (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "status": "ok",
+                        "module_path": resolved,
+                        "hint": "attach via route plugin {\"name\":\"wasm\",\"config\":{\"module_path\":\"...\"}}"
+                    })),
+                )
+                    .into_response(),
+                &event.id,
+            )
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": e.to_string()})),
-        ),
+        )
+            .into_response(),
     }
 }
 
@@ -456,9 +621,7 @@ fn persist_full(
 
     let routes = routes.unwrap_or(cur_routes);
     let upstreams = upstreams.unwrap_or(cur_upstreams);
-    let consumers = consumers.unwrap_or_else(|| {
-        state.consumers.load().values().cloned().collect()
-    });
+    let consumers = consumers.unwrap_or_else(|| state.consumers.load().values().cloned().collect());
 
     let cfg = GatewayConfig {
         listeners: (**state.listeners.load()).clone(),

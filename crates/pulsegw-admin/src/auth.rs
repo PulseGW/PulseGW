@@ -3,12 +3,16 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::extract::Request;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
-use pulsegw_core::{AdminOidcConfig, AppState};
+use pulsegw_core::{AdminOidcConfig, AdminRbacConfig, AdminRole};
 use serde::Deserialize;
+
+use crate::principal::{AdminAuthKind, AdminPrincipal};
+use crate::rbac::required_role;
+use crate::router::AdminAppState;
 
 struct JwksCache {
     keys: HashMap<String, DecodingKey>,
@@ -142,10 +146,9 @@ struct Jwk {
     y: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct Claims {
-    sub: Option<String>,
-    exp: Option<usize>,
+struct OidcIdentity {
+    subject: String,
+    claim_values: Vec<String>,
 }
 
 fn oidc_cache() -> &'static Mutex<Option<JwksCache>> {
@@ -153,7 +156,22 @@ fn oidc_cache() -> &'static Mutex<Option<JwksCache>> {
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
-fn validate_oidc_bearer(token: &str, oidc: &AdminOidcConfig) -> Result<String, String> {
+fn claim_values(claims: &serde_json::Value, claim: &str) -> Vec<String> {
+    match claims.get(claim) {
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
+        Some(serde_json::Value::String(s)) => vec![s.clone()],
+        _ => Vec::new(),
+    }
+}
+
+fn validate_oidc_bearer(
+    token: &str,
+    oidc: &AdminOidcConfig,
+    rbac: Option<&AdminRbacConfig>,
+) -> Result<OidcIdentity, String> {
     let header = decode_header(token).map_err(|e| e.to_string())?;
     let alg = match header.alg {
         Algorithm::RS256 | Algorithm::ES256 => header.alg,
@@ -182,13 +200,32 @@ fn validate_oidc_bearer(token: &str, oidc: &AdminOidcConfig) -> Result<String, S
         validation.validate_aud = false;
     }
 
-    let data = decode::<Claims>(token, &key, &validation).map_err(|e| e.to_string())?;
-    Ok(data.claims.sub.unwrap_or_else(|| "oidc".into()))
+    let data = decode::<serde_json::Value>(token, &key, &validation).map_err(|e| e.to_string())?;
+    let subject = data
+        .claims
+        .get("sub")
+        .and_then(|v| v.as_str())
+        .unwrap_or("oidc")
+        .to_owned();
+    let claim_name = rbac.map(|r| r.claim.as_str()).unwrap_or("groups");
+    let claim_values = claim_values(&data.claims, claim_name);
+    Ok(OidcIdentity {
+        subject,
+        claim_values,
+    })
+}
+
+fn resolve_oidc_role(rbac: Option<&AdminRbacConfig>, claim_values: &[String]) -> AdminRole {
+    match rbac {
+        // Backward compatible: no rbac block → full access for authenticated OIDC users.
+        None => AdminRole::Superadmin,
+        Some(cfg) => cfg.resolve(claim_values),
+    }
 }
 
 pub async fn require_bearer(
-    axum::extract::State(state): axum::extract::State<AppState>,
-    req: Request,
+    axum::extract::State(state): axum::extract::State<AdminAppState>,
+    mut req: Request,
     next: Next,
 ) -> Response {
     let path = req.uri().path();
@@ -210,24 +247,45 @@ pub async fn require_bearer(
         return unauthorized();
     }
 
-    let admin = state.admin_config.load();
-    if bearer == admin.token.as_str() {
-        return next.run(req).await;
-    }
-
-    if let Some(ref oidc) = admin.oidc {
+    let admin = state.app.admin_config.load();
+    let principal = if bearer == admin.token.as_str() {
+        AdminPrincipal::break_glass_token()
+    } else if let Some(ref oidc) = admin.oidc {
         let oidc = oidc.clone();
+        let rbac = admin.rbac.clone();
         let token = bearer.to_string();
-        let ok = tokio::task::spawn_blocking(move || validate_oidc_bearer(&token, &oidc))
-            .await
-            .ok()
-            .and_then(|r| r.ok());
-        if ok.is_some() {
-            return next.run(req).await;
+        let identity =
+            tokio::task::spawn_blocking(move || validate_oidc_bearer(&token, &oidc, rbac.as_ref()))
+                .await
+                .ok()
+                .and_then(|r| r.ok());
+        match identity {
+            Some(id) => AdminPrincipal {
+                subject: id.subject,
+                role: resolve_oidc_role(admin.rbac.as_ref(), &id.claim_values),
+                auth: AdminAuthKind::Oidc,
+                tenants: Vec::new(),
+            },
+            None => return unauthorized(),
         }
+    } else {
+        return unauthorized();
+    };
+
+    let needed = required_role(req.method(), path);
+    if !principal.allows(needed) {
+        crate::audit::audit_denied(
+            &principal,
+            &state.audit,
+            &format!("{} {}", req.method(), path),
+            "admin",
+            path,
+        );
+        return forbidden(needed);
     }
 
-    unauthorized()
+    req.extensions_mut().insert(principal);
+    next.run(req).await
 }
 
 fn unauthorized() -> Response {
@@ -238,11 +296,27 @@ fn unauthorized() -> Response {
         .into_response()
 }
 
+fn forbidden(required: AdminRole) -> Response {
+    let mut res = (
+        StatusCode::FORBIDDEN,
+        axum::Json(serde_json::json!({
+            "error": "forbidden",
+            "required_role": required.as_str(),
+        })),
+    )
+        .into_response();
+    if let Ok(value) = HeaderValue::from_str(required.as_str()) {
+        res.headers_mut()
+            .insert("x-pulsegw-required-role", value);
+    }
+    res
+}
+
 /// Public auth capability document for Admin UI.
 pub async fn auth_methods(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::State(state): axum::extract::State<AdminAppState>,
 ) -> axum::Json<serde_json::Value> {
-    let admin = state.admin_config.load();
+    let admin = state.app.admin_config.load();
     let oidc = admin.oidc.as_ref().map(|o| {
         serde_json::json!({
             "discovery_url": o.discovery_url,
@@ -254,5 +328,13 @@ pub async fn auth_methods(
     axum::Json(serde_json::json!({
         "token": true,
         "oidc": oidc,
+        "rbac": admin.rbac.is_some(),
     }))
+}
+
+/// Current caller identity (`GET /admin/me`).
+pub async fn me(
+    axum::extract::Extension(principal): axum::extract::Extension<AdminPrincipal>,
+) -> axum::Json<AdminPrincipal> {
+    axum::Json(principal)
 }

@@ -1,10 +1,17 @@
 //! Control-plane Admin API for dynamic route/upstream management.
 
+mod audit;
 mod auth;
+mod config_api;
 mod handlers;
+mod principal;
+mod rbac;
 mod router;
+mod store;
 mod surface;
 
 pub use handlers::{reload_from_disk, ReloadResponse};
-pub use router::{serve_admin, AdminApp};
+pub use principal::{AdminAuthKind, AdminPrincipal};
+pub use router::{serve_admin, AdminApp, AdminAppState};
+pub use store::VersionedConfigStore;
 pub use surface::AdminSurface;

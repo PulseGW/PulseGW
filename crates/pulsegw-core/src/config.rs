@@ -84,6 +84,92 @@ fn default_admin_oidc_scopes() -> String {
     "openid profile".into()
 }
 
+/// Admin API authorization role (enterprise RBAC).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminRole {
+    Viewer,
+    Operator,
+    Admin,
+    Superadmin,
+}
+
+impl AdminRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Viewer => "viewer",
+            Self::Operator => "operator",
+            Self::Admin => "admin",
+            Self::Superadmin => "superadmin",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "viewer" => Some(Self::Viewer),
+            "operator" => Some(Self::Operator),
+            "admin" => Some(Self::Admin),
+            "superadmin" | "super_admin" => Some(Self::Superadmin),
+            _ => None,
+        }
+    }
+
+    pub fn allows(self, required: Self) -> bool {
+        self >= required
+    }
+}
+
+impl std::fmt::Display for AdminRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Map IdP group / role claim values onto [`AdminRole`].
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdminRbacConfig {
+    /// JWT claim holding group or role names (default `groups`).
+    #[serde(default = "default_rbac_claim")]
+    pub claim: String,
+    /// Claim value → role. Highest matching role wins.
+    #[serde(default)]
+    pub map: std::collections::BTreeMap<String, AdminRole>,
+    /// Used when no mapped claim value matches.
+    #[serde(default = "default_rbac_role")]
+    pub default_role: AdminRole,
+}
+
+fn default_rbac_claim() -> String {
+    "groups".into()
+}
+
+fn default_rbac_role() -> AdminRole {
+    AdminRole::Viewer
+}
+
+impl Default for AdminRbacConfig {
+    fn default() -> Self {
+        Self {
+            claim: default_rbac_claim(),
+            map: std::collections::BTreeMap::new(),
+            default_role: default_rbac_role(),
+        }
+    }
+}
+
+impl AdminRbacConfig {
+    /// Resolve role from claim values. Empty input → `default_role`.
+    pub fn resolve(&self, claim_values: &[String]) -> AdminRole {
+        let mut best: Option<AdminRole> = None;
+        for value in claim_values {
+            if let Some(role) = self.map.get(value) {
+                best = Some(best.map_or(*role, |b| b.max(*role)));
+            }
+        }
+        best.unwrap_or(self.default_role)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AdminConfig {
     #[serde(default = "default_admin_address")]
@@ -93,6 +179,10 @@ pub struct AdminConfig {
     /// When set, Admin API also accepts Bearer JWTs validated via OIDC JWKS.
     #[serde(default)]
     pub oidc: Option<AdminOidcConfig>,
+    /// When set, OIDC principals are role-mapped. Absent → authenticated callers
+    /// keep full access (backward compatible). Static admin token is always `superadmin`.
+    #[serde(default)]
+    pub rbac: Option<AdminRbacConfig>,
 }
 
 impl Default for AdminConfig {
@@ -101,6 +191,7 @@ impl Default for AdminConfig {
             address: default_admin_address(),
             token: default_admin_token(),
             oidc: None,
+            rbac: None,
         }
     }
 }

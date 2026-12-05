@@ -42,9 +42,12 @@ Admin UI calls `GET /admin/auth/methods`. If `oidc` is present, **Sign in with O
     "client_id": "pulsegw-admin",
     "scopes": "openid profile",
     "audience": "pulsegw-admin"
-  }
+  },
+  "rbac": false
 }
 ```
+
+Optional `admin.rbac` maps IdP groups to Admin roles (`viewer` → `superadmin`). Details: [RBAC & audit](./rbac.md). Call `GET /admin/me` after login to see the resolved role.
 
 ## Route plugin: `jwt-auth` (API resource server)
 

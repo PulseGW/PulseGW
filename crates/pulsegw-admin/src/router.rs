@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
-use axum::http::{header, Method, StatusCode};
+use axum::http::{header, HeaderMap, Method};
 use axum::middleware;
 use axum::routing::get;
 use axum::{Extension, Json, Router};
@@ -12,18 +12,59 @@ use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 use tracing::info;
 
-use crate::auth::{auth_methods, require_bearer};
+use crate::audit::{self, AuditLog};
+use crate::auth::{auth_methods, me, require_bearer};
+use crate::config_api::{
+    export_config, get_config_status, get_config_version, import_config, list_config_versions,
+    rollback_config,
+};
 use crate::handlers::{
     delete_consumer, delete_route, delete_upstream, get_route, get_upstream, health,
     list_consumers, list_listeners, list_plugins, list_routes, list_upstream_peers, list_upstreams,
     register_wasm_stub, reload_config, upsert_consumer, upsert_route, upsert_upstream,
 };
+use crate::principal::AdminPrincipal;
+use crate::store::VersionedConfigStore;
 use crate::surface::AdminSurface;
 
 #[derive(Clone)]
 pub struct AdminApp {
     pub state: AppState,
     pub metrics: Option<Arc<PrometheusHandle>>,
+    pub audit: Arc<AuditLog>,
+    pub store: Arc<VersionedConfigStore>,
+}
+
+impl AdminApp {
+    pub fn new(state: AppState, metrics: Option<Arc<PrometheusHandle>>) -> Self {
+        let store = Arc::new(VersionedConfigStore::default());
+        let boot = state.current_gateway_config();
+        store.seed(&boot, "bootstrap", Some("process start"));
+        Self {
+            state,
+            metrics,
+            audit: Arc::new(AuditLog::default()),
+            store,
+        }
+    }
+}
+
+/// Axum state shared by Admin routes (app + audit + versioned config).
+#[derive(Clone)]
+pub struct AdminAppState {
+    pub app: AppState,
+    pub audit: Arc<AuditLog>,
+    pub store: Arc<VersionedConfigStore>,
+}
+
+impl From<&AdminApp> for AdminAppState {
+    fn from(app: &AdminApp) -> Self {
+        Self {
+            app: app.state.clone(),
+            audit: app.audit.clone(),
+            store: app.store.clone(),
+        }
+    }
 }
 
 pub fn build_router(app: AdminApp) -> Router {
@@ -32,7 +73,7 @@ pub fn build_router(app: AdminApp) -> Router {
 
 pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router {
     let metrics_handle = app.metrics.clone();
-    let state = app.state.clone();
+    let state = AdminAppState::from(&app);
 
     let metrics_route = {
         let metrics_handle = metrics_handle.clone();
@@ -50,6 +91,12 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
     let mut router = Router::new()
         .route("/admin/health", get(health))
         .route("/admin/auth/methods", get(auth_methods))
+        .route("/admin/me", get(me))
+        .route("/admin/audit", get(audit::list_audit))
+        .route("/admin/config", get(get_config_status))
+        .route("/admin/config/export", get(export_config))
+        .route("/admin/config/versions", get(list_config_versions))
+        .route("/admin/config/versions/{version}", get(get_config_version))
         .route("/admin/metrics", metrics_route)
         .route("/admin/plugins", get(list_plugins))
         .route("/admin/listeners", get(list_listeners));
@@ -73,6 +120,11 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
             )
             .route("/admin/upstreams/{id}/peers", get(list_upstream_peers))
             .route("/admin/config/reload", axum::routing::post(reload_config))
+            .route("/admin/config/import", axum::routing::post(import_config))
+            .route(
+                "/admin/config/versions/{version}/rollback",
+                axum::routing::post(rollback_config),
+            )
             .route(
                 "/admin/consumers",
                 get(list_consumers).post(upsert_consumer),
@@ -86,7 +138,6 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
                 axum::routing::post(register_wasm_stub),
             );
     } else {
-        // Read-only lists help local debugging on the data-plane container.
         router = router
             .route("/admin/routes", get(list_routes))
             .route("/admin/routes/{id}", get(get_route))
@@ -113,7 +164,11 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
                     Method::DELETE,
                     Method::OPTIONS,
                 ])
-                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+                .allow_headers([
+                    header::AUTHORIZATION,
+                    header::CONTENT_TYPE,
+                    header::IF_MATCH,
+                ])
                 .allow_credentials(false)
                 .expose_headers(Any),
         )
@@ -121,30 +176,36 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
 }
 
 async fn upsert_route_path(
-    State(state): State<AppState>,
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(mut route): Json<Route>,
-) -> Result<(StatusCode, Json<Route>), (StatusCode, Json<serde_json::Value>)> {
+) -> axum::response::Response {
     route.id = id;
-    upsert_route(State(state), Json(route)).await
+    upsert_route(State(state), Extension(principal), headers, Json(route)).await
 }
 
 async fn upsert_upstream_path(
-    State(state): State<AppState>,
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(mut upstream): Json<Upstream>,
-) -> Result<(StatusCode, Json<Upstream>), (StatusCode, Json<serde_json::Value>)> {
+) -> axum::response::Response {
     upstream.id = id;
-    upsert_upstream(State(state), Json(upstream)).await
+    upsert_upstream(State(state), Extension(principal), headers, Json(upstream)).await
 }
 
 async fn upsert_consumer_path(
-    State(state): State<AppState>,
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
     Path(username): Path<String>,
     Json(mut consumer): Json<Consumer>,
-) -> Result<(StatusCode, Json<Consumer>), (StatusCode, Json<serde_json::Value>)> {
+) -> axum::response::Response {
     consumer.username = username;
-    upsert_consumer(State(state), Json(consumer)).await
+    upsert_consumer(State(state), Extension(principal), headers, Json(consumer)).await
 }
 
 pub async fn serve_admin(

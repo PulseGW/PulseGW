@@ -1,0 +1,297 @@
+//! Versioned config Admin API: status, export/import, versions, rollback.
+
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use pulsegw_config::{load_from_json, load_from_yaml, validate};
+use pulsegw_core::{GatewayConfig, RoutingTable};
+use serde::Deserialize;
+use tracing::info;
+
+use crate::audit::{self, with_audit_header};
+use crate::principal::AdminPrincipal;
+use crate::router::AdminAppState;
+use crate::store::{self, config_hash, with_config_version_header, ConfigVersionMeta};
+
+#[derive(serde::Serialize)]
+pub struct ConfigStatus {
+    pub version: u64,
+    pub hash: String,
+    pub routes: usize,
+    pub upstreams: usize,
+    pub consumers: usize,
+    pub backend: &'static str,
+}
+
+#[derive(Deserialize)]
+pub struct VersionsQuery {
+    pub limit: Option<usize>,
+}
+
+#[derive(serde::Serialize)]
+pub struct VersionsResponse {
+    pub current: u64,
+    pub items: Vec<ConfigVersionMeta>,
+}
+
+#[derive(Deserialize)]
+pub struct ExportQuery {
+    /// `json` (default) or `yaml`
+    pub format: Option<String>,
+}
+
+pub async fn get_config_status(State(state): State<AdminAppState>) -> Json<ConfigStatus> {
+    let cfg = state.app.current_gateway_config();
+    let version = state.store.current_version();
+    let hash = state
+        .store
+        .current_meta()
+        .map(|m| m.hash)
+        .unwrap_or_else(|| config_hash(&cfg));
+    Json(ConfigStatus {
+        version,
+        hash,
+        routes: cfg.routes.len(),
+        upstreams: cfg.upstreams.len(),
+        consumers: cfg.consumers.len(),
+        backend: "memory",
+    })
+}
+
+pub async fn list_config_versions(
+    State(state): State<AdminAppState>,
+    Query(q): Query<VersionsQuery>,
+) -> Json<VersionsResponse> {
+    Json(VersionsResponse {
+        current: state.store.current_version(),
+        items: state.store.list(q.limit.unwrap_or(20)),
+    })
+}
+
+pub async fn get_config_version(
+    State(state): State<AdminAppState>,
+    Path(version): Path<u64>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let Some(entry) = state.store.get(version) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":"version not found"})),
+        ));
+    };
+    Ok(Json(serde_json::json!({
+        "meta": entry.meta,
+        "payload": entry.payload,
+    })))
+}
+
+pub async fn export_config(
+    State(state): State<AdminAppState>,
+    Query(q): Query<ExportQuery>,
+) -> Response {
+    let cfg = state.app.current_gateway_config();
+    let version = state.store.current_version();
+    let format = q.format.as_deref().unwrap_or("json").to_ascii_lowercase();
+    let mut response = if format == "yaml" || format == "yml" {
+        match serde_yaml::to_string(&cfg) {
+            Ok(yaml) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/yaml")],
+                yaml,
+            )
+                .into_response(),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            )
+                .into_response(),
+        }
+    } else {
+        (StatusCode::OK, Json(cfg)).into_response()
+    };
+    response = with_config_version_header(response, version);
+    response
+}
+
+pub async fn import_config(
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(resp) = store::check_if_match(&headers, &state.store) {
+        return resp;
+    }
+
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let raw = String::from_utf8_lossy(&body);
+    let cfg = if content_type.contains("yaml") || raw.trim_start().starts_with("listeners:") {
+        match load_from_yaml(&raw) {
+            Ok(c) => c,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": format!("yaml: {e}")})),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        match load_from_json(&raw) {
+            Ok(c) => c,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": format!("json: {e}")})),
+                )
+                    .into_response();
+            }
+        }
+    };
+
+    let _guard = state.app.write_lock.lock().await;
+    match apply_gateway_config(&state, &cfg, &principal, "config.import", Some("import")) {
+        Ok((version, audit_id)) => {
+            info!(version, "config imported");
+            let mut resp = (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "status": "ok",
+                    "version": version,
+                })),
+            )
+                .into_response();
+            resp = with_audit_header(resp, &audit_id);
+            with_config_version_header(resp, version)
+        }
+        Err(resp) => resp,
+    }
+}
+
+pub async fn rollback_config(
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
+    Path(version): Path<u64>,
+) -> Response {
+    if let Err(resp) = store::check_if_match(&headers, &state.store) {
+        return resp;
+    }
+    let Some(entry) = state.store.get(version) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":"version not found"})),
+        )
+            .into_response();
+    };
+
+    let _guard = state.app.write_lock.lock().await;
+    let comment = format!("rollback to {version}");
+    match apply_gateway_config(
+        &state,
+        &entry.payload,
+        &principal,
+        "config.rollback",
+        Some(&comment),
+    ) {
+        Ok((new_version, audit_id)) => {
+            info!(from = version, to = new_version, "config rolled back");
+            let mut resp = (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "status": "ok",
+                    "rolled_back_from": version,
+                    "version": new_version,
+                })),
+            )
+                .into_response();
+            resp = with_audit_header(resp, &audit_id);
+            with_config_version_header(resp, new_version)
+        }
+        Err(resp) => resp,
+    }
+}
+
+/// Apply a full gateway snapshot (listeners/admin.address immutable without restart).
+pub fn apply_gateway_config(
+    state: &AdminAppState,
+    cfg: &GatewayConfig,
+    principal: &AdminPrincipal,
+    action: &str,
+    comment: Option<&str>,
+) -> Result<(u64, String), Response> {
+    if let Err(e) = validate(cfg) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response());
+    }
+
+    let current_listeners = state.app.listeners.load();
+    if cfg.listeners.as_slice() != current_listeners.as_slice() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "listeners changed; process restart required (listener hot-reload is not supported)"
+            })),
+        )
+            .into_response());
+    }
+    let current_admin = state.app.admin_config.load();
+    if cfg.admin.address != current_admin.address {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "admin.address changed; process restart required"
+            })),
+        )
+            .into_response());
+    }
+
+    let previous = state.app.load_table();
+    let new_table = RoutingTable::build_preserving(cfg, Some(previous.as_ref())).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response()
+    })?;
+    drop(previous);
+
+    if state.app.persist_to_disk {
+        if let Some(path) = state.app.config_path.as_ref() {
+            if let Err(e) = pulsegw_config::save_to_file(path, cfg) {
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({
+                        "error": format!("failed to persist config: {e}")
+                    })),
+                )
+                    .into_response());
+            }
+        }
+    }
+
+    state.app.admin_config.store(std::sync::Arc::new(cfg.admin.clone()));
+    state.app.store_consumers(cfg.consumers.clone());
+    state.app.store_table(new_table);
+
+    let version = state
+        .store
+        .commit(cfg, &principal.subject, comment);
+    let event = audit::record_mutation(
+        principal,
+        &state.audit,
+        action,
+        "config",
+        &version.to_string(),
+        "ok",
+    );
+    Ok((version, event.id))
+}

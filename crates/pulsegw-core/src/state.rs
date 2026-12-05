@@ -382,6 +382,7 @@ impl AppState {
                 address: "127.0.0.1:0".into(),
                 token,
                 oidc: None,
+                rbac: None,
             })),
             consumers: Arc::new(ArcSwap::from_pointee(HashMap::new())),
         }

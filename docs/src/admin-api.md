@@ -10,16 +10,24 @@ Bearer token = YAML `admin.token` or `PULSEGW_ADMIN_TOKEN`, **or** (when configu
 |------|------|
 | `GET /admin/health` | None |
 | `GET /admin/auth/methods` | None |
-| All other `/admin/*` | Bearer |
+| All other `/admin/*` | Bearer + RBAC |
 
-`--role data` exposes a reduced surface (health, metrics, read-only lists). `--role control` / `all` expose full CRUD.
+`--role data` exposes a reduced surface (health, metrics, read-only lists). `--role control` / `all` expose full CRUD. Role matrix: [RBAC & audit](./rbac.md).
 
 ## Endpoints
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/admin/health` | Liveness + counts + `persist_to_disk` / `writable` / `surface` |
-| GET | `/admin/auth/methods` | `{ "token": true, "oidc": {…}\|null }` |
+| GET | `/admin/auth/methods` | `{ "token": true, "oidc": {…}\|null, "rbac": bool }` |
+| GET | `/admin/me` | Caller `{ subject, role, auth, tenants }` |
+| GET | `/admin/audit` | Recent Admin mutation events |
+| GET | `/admin/config` | Current config version status |
+| GET | `/admin/config/versions` | Version list (newest first) |
+| GET | `/admin/config/versions/{v}` | Snapshot meta + payload |
+| GET | `/admin/config/export` | Live config (`?format=json\|yaml`) |
+| POST | `/admin/config/import` | Replace live config from body |
+| POST | `/admin/config/versions/{v}/rollback` | Restore snapshot (new version) |
 | GET | `/admin/metrics` | Prometheus text |
 | GET | `/admin/plugins` | Built-in plugin schemas for Admin UI forms |
 | GET | `/admin/listeners` | Read-only listener binds (TLS / protocol) |
@@ -32,6 +40,8 @@ Bearer token = YAML `admin.token` or `PULSEGW_ADMIN_TOKEN`, **or** (when configu
 | GET/POST | `/admin/consumers` | List / upsert |
 | PUT/DELETE | `/admin/consumers/{username}` | Upsert / delete |
 | POST | `/admin/plugins/wasm` | Validate WASM module path |
+
+Mutations set `X-PulseGW-Audit-Id` and `X-PulseGW-Config-Version`. Optional request header `If-Match: <version>` → **409** `stale_version` on mismatch. Forbidden → **403** + `X-PulseGW-Required-Role`. Details: [config store](./config-store.md), [RBAC](./rbac.md).
 
 ## Bodies
 

@@ -156,10 +156,7 @@ async fn proxy_forwards_to_upstream() {
     });
     tokio::spawn(async move {
         serve_admin(
-            AdminApp {
-                state: admin_state,
-                metrics: None,
-            },
+            AdminApp::new(admin_state, None),
             admin_addr,
             pulsegw_admin::AdminSurface::Full,
         )
@@ -211,10 +208,7 @@ async fn admin_hot_reload_adds_route() {
         let state = state.clone();
         async move {
             serve_admin(
-                AdminApp {
-                    state,
-                    metrics: None,
-                },
+                AdminApp::new(state, None),
                 admin_addr,
                 pulsegw_admin::AdminSurface::Full,
             )
@@ -444,10 +438,7 @@ async fn persists_admin_route_to_disk() {
         let state = state.clone();
         async move {
             serve_admin(
-                AdminApp {
-                    state,
-                    metrics: None,
-                },
+                AdminApp::new(state, None),
                 admin_addr,
                 pulsegw_admin::AdminSurface::Full,
             )

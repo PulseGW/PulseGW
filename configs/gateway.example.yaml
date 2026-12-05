@@ -17,6 +17,18 @@ listeners:
 admin:
   address: "127.0.0.1:9180"
   token: "pulsegw-dev-token"
+  # Optional OIDC + RBAC (see docs/src/rbac.md):
+  # oidc:
+  #   discovery_url: "https://idp.example/.well-known/openid-configuration"
+  #   client_id: "pulsegw-admin"
+  #   audience: "pulsegw-admin"
+  # rbac:
+  #   claim: groups
+  #   default_role: viewer
+  #   map:
+  #     pulsegw-viewers: viewer
+  #     pulsegw-operators: operator
+  #     pulsegw-admins: admin
 
 consumers:
   - username: alice
