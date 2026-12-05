@@ -1,0 +1,80 @@
+listeners:
+  - address: "0.0.0.0:8080"
+
+admin:
+  address: "127.0.0.1:9180"
+  token: "pulsegw-dev-token"
+
+upstreams:
+  - id: echo
+    scheme: http
+    lb: round_robin
+    nodes:
+      - host: 127.0.0.1
+        port: 9000
+        weight: 1
+    health_check:
+      path: /health
+      interval_ms: 5000
+      unhealthy_threshold: 3
+      healthy_threshold: 2
+      expected_status: 200
+    circuit_breaker:
+      failure_threshold: 5
+      success_threshold: 2
+      open_ms: 10000
+
+  - id: weighted-demo
+    scheme: http
+    lb: weighted_round_robin
+    nodes:
+      - host: 127.0.0.1
+        port: 9001
+        weight: 3
+      - host: 127.0.0.1
+        port: 9002
+        weight: 1
+
+routes:
+  - id: echo-route
+    uri: /echo/*
+    methods: [GET, POST, PUT, DELETE]
+    upstream_id: echo
+    priority: 10
+    timeout:
+      connect_ms: 3000
+      request_ms: 15000
+    plugins:
+      - name: logging
+        enabled: true
+        config: {}
+      - name: cors
+        enabled: true
+        config:
+          allow_origins: "*"
+      - name: rate-limit
+        enabled: true
+        config:
+          requests_per_second: 200
+          burst: 400
+
+  - id: secure-route
+    uri: /secure/*
+    methods: [GET]
+    upstream_id: echo
+    priority: 20
+    plugins:
+      - name: logging
+        enabled: true
+        config: {}
+      - name: api-key-auth
+        enabled: true
+        config:
+          header: X-API-Key
+          keys:
+            - "demo-key-1"
+            - "demo-key-2"
+      - name: jwt-auth
+        enabled: false
+        config:
+          secret: "change-me-in-production"

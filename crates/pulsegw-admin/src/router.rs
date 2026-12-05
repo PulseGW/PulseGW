@@ -1,0 +1,110 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::extract::{Path, State};
+use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::middleware;
+use axum::routing::get;
+use axum::{Json, Router};
+use metrics_exporter_prometheus::PrometheusHandle;
+use pulsegw_core::{AppState, Route, Upstream};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
+use tower_http::trace::TraceLayer;
+use tracing::info;
+
+use crate::auth::require_bearer;
+use crate::handlers::{
+    delete_route, delete_upstream, get_route, get_upstream, health, list_routes, list_upstreams,
+    register_wasm_stub, upsert_route, upsert_upstream,
+};
+
+#[derive(Clone)]
+pub struct AdminApp {
+    pub state: AppState,
+    pub metrics: Option<Arc<PrometheusHandle>>,
+}
+
+pub fn build_router(app: AdminApp) -> Router {
+    let metrics_handle = app.metrics.clone();
+    let state = app.state.clone();
+
+    Router::new()
+        .route("/admin/health", get(health))
+        .route(
+            "/admin/metrics",
+            get(move || {
+                let metrics_handle = metrics_handle.clone();
+                async move {
+                    match metrics_handle {
+                        Some(h) => h.render(),
+                        None => "# metrics disabled\n".to_string(),
+                    }
+                }
+            }),
+        )
+        .route("/admin/routes", get(list_routes).post(upsert_route))
+        .route(
+            "/admin/routes/{id}",
+            get(get_route).put(upsert_route_path).delete(delete_route),
+        )
+        .route(
+            "/admin/upstreams",
+            get(list_upstreams).post(upsert_upstream),
+        )
+        .route(
+            "/admin/upstreams/{id}",
+            get(get_upstream)
+                .put(upsert_upstream_path)
+                .delete(delete_upstream),
+        )
+        .route(
+            "/admin/plugins/wasm",
+            axum::routing::post(register_wasm_stub),
+        )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_bearer,
+        ))
+        .layer(TraceLayer::new_for_http())
+        .layer(
+            CorsLayer::new()
+                .allow_origin(AllowOrigin::mirror_request())
+                .allow_methods([
+                    Method::GET,
+                    Method::POST,
+                    Method::PUT,
+                    Method::DELETE,
+                    Method::OPTIONS,
+                ])
+                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+                .allow_credentials(false)
+                .expose_headers(Any),
+        )
+        .with_state(state)
+}
+
+async fn upsert_route_path(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(mut route): Json<Route>,
+) -> Result<(StatusCode, Json<Route>), (StatusCode, Json<serde_json::Value>)> {
+    route.id = id;
+    upsert_route(State(state), Json(route)).await
+}
+
+async fn upsert_upstream_path(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(mut upstream): Json<Upstream>,
+) -> Result<(StatusCode, Json<Upstream>), (StatusCode, Json<serde_json::Value>)> {
+    upstream.id = id;
+    upsert_upstream(State(state), Json(upstream)).await
+}
+
+pub async fn serve_admin(app: AdminApp, addr: SocketAddr) -> anyhow::Result<()> {
+    let router = build_router(app);
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    info!(%addr, "admin API listening");
+    axum::serve(listener, router).await?;
+    Ok(())
+}

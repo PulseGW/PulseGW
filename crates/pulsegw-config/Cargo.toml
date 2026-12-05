@@ -1,0 +1,14 @@
+[package]
+name = "pulsegw-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PulseGW configuration loading and validation"
+
+[dependencies]
+pulsegw-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }

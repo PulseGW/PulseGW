@@ -1,0 +1,126 @@
+//! Configuration loading (YAML/JSON) and validation for PulseGW.
+
+use std::fs;
+use std::path::Path;
+
+use pulsegw_core::{CoreError, GatewayConfig, RoutingTable};
+use thiserror::Error;
+use tracing::info;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("failed to read config file {path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse YAML: {0}")]
+    Yaml(#[from] serde_yaml::Error),
+    #[error("failed to parse JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Core(#[from] CoreError),
+    #[error("unsupported config extension for {0} (use .yaml/.yml/.json)")]
+    UnsupportedExtension(String),
+}
+
+pub type ConfigResult<T> = Result<T, ConfigError>;
+
+/// Load gateway config from a YAML or JSON file.
+pub fn load_from_file(path: impl AsRef<Path>) -> ConfigResult<GatewayConfig> {
+    let path = path.as_ref();
+    let path_str = path.display().to_string();
+    let raw = fs::read_to_string(path).map_err(|source| ConfigError::Io {
+        path: path_str.clone(),
+        source,
+    })?;
+
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let config = match ext.as_str() {
+        "yaml" | "yml" => serde_yaml::from_str(&raw)?,
+        "json" => serde_json::from_str(&raw)?,
+        _ => return Err(ConfigError::UnsupportedExtension(path_str)),
+    };
+
+    validate(&config)?;
+    info!(path = %path.display(), "loaded gateway configuration");
+    Ok(config)
+}
+
+/// Parse YAML string (useful for tests).
+pub fn load_from_yaml(yaml: &str) -> ConfigResult<GatewayConfig> {
+    let config: GatewayConfig = serde_yaml::from_str(yaml)?;
+    validate(&config)?;
+    Ok(config)
+}
+
+/// Parse JSON string.
+pub fn load_from_json(json: &str) -> ConfigResult<GatewayConfig> {
+    let config: GatewayConfig = serde_json::from_str(json)?;
+    validate(&config)?;
+    Ok(config)
+}
+
+/// Validate semantic constraints and that a RoutingTable can be built.
+pub fn validate(config: &GatewayConfig) -> ConfigResult<()> {
+    if config.listeners.is_empty() {
+        return Err(ConfigError::Core(CoreError::Validation(
+            "at least one listener is required".into(),
+        )));
+    }
+    if config.admin.token.trim().is_empty() {
+        return Err(ConfigError::Core(CoreError::Validation(
+            "admin.token must not be empty".into(),
+        )));
+    }
+    // Building the table exercises orphan/duplicate checks.
+    let _ = RoutingTable::build(config)?;
+    Ok(())
+}
+
+/// Build a routing table from a validated config.
+pub fn build_table(config: &GatewayConfig) -> ConfigResult<RoutingTable> {
+    Ok(RoutingTable::build(config)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"
+listeners:
+  - address: "0.0.0.0:8080"
+admin:
+  address: "127.0.0.1:9180"
+  token: "test-token"
+upstreams:
+  - id: echo
+    nodes:
+      - host: 127.0.0.1
+        port: 9000
+routes:
+  - id: echo-route
+    uri: /echo/*
+    methods: [GET, POST]
+    upstream_id: echo
+"#;
+
+    #[test]
+    fn loads_yaml() {
+        let cfg = load_from_yaml(SAMPLE).unwrap();
+        assert_eq!(cfg.routes.len(), 1);
+        assert_eq!(cfg.upstreams[0].id, "echo");
+    }
+
+    #[test]
+    fn rejects_orphan() {
+        let bad = SAMPLE.replace("upstream_id: echo", "upstream_id: missing");
+        assert!(load_from_yaml(&bad).is_err());
+    }
+}

@@ -1,0 +1,33 @@
+[package]
+name = "pulsegw-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PulseGW data-plane: hyper reverse proxy, LB, health checks"
+
+[dependencies]
+pulsegw-core = { workspace = true }
+pulsegw-metrics = { workspace = true }
+pulsegw-plugins = { workspace = true }
+anyhow = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+pulsegw-admin = { workspace = true }
+pulsegw-config = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tower = { workspace = true }

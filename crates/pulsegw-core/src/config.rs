@@ -1,0 +1,178 @@
+use serde::{Deserialize, Serialize};
+
+use crate::route::Route;
+use crate::upstream::Upstream;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GatewayConfig {
+    #[serde(default = "default_listeners")]
+    pub listeners: Vec<ListenerConfig>,
+    #[serde(default)]
+    pub admin: AdminConfig,
+    #[serde(default)]
+    pub routes: Vec<Route>,
+    #[serde(default)]
+    pub upstreams: Vec<Upstream>,
+}
+
+fn default_listeners() -> Vec<ListenerConfig> {
+    vec![ListenerConfig {
+        address: "0.0.0.0:8080".into(),
+    }]
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ListenerConfig {
+    pub address: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AdminConfig {
+    #[serde(default = "default_admin_address")]
+    pub address: String,
+    #[serde(default = "default_admin_token")]
+    pub token: String,
+}
+
+impl Default for AdminConfig {
+    fn default() -> Self {
+        Self {
+            address: default_admin_address(),
+            token: default_admin_token(),
+        }
+    }
+}
+
+fn default_admin_address() -> String {
+    "127.0.0.1:9180".into()
+}
+
+fn default_admin_token() -> String {
+    "pulsegw-dev-token".into()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TimeoutConfig {
+    /// Connect timeout in milliseconds.
+    #[serde(default = "default_connect_ms")]
+    pub connect_ms: u64,
+    /// Full request/response timeout in milliseconds.
+    #[serde(default = "default_request_ms")]
+    pub request_ms: u64,
+}
+
+impl Default for TimeoutConfig {
+    fn default() -> Self {
+        Self {
+            connect_ms: default_connect_ms(),
+            request_ms: default_request_ms(),
+        }
+    }
+}
+
+fn default_connect_ms() -> u64 {
+    5_000
+}
+
+fn default_request_ms() -> u64 {
+    30_000
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PluginConfig {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub config: serde_json::Value,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HealthCheckConfig {
+    /// Probe path (e.g. `/health`).
+    #[serde(default = "default_hc_path")]
+    pub path: String,
+    /// Interval between active probes in milliseconds.
+    #[serde(default = "default_hc_interval_ms")]
+    pub interval_ms: u64,
+    /// Passive consecutive failures before marking unhealthy.
+    #[serde(default = "default_hc_unhealthy")]
+    pub unhealthy_threshold: u32,
+    /// Passive consecutive successes before marking healthy.
+    #[serde(default = "default_hc_healthy")]
+    pub healthy_threshold: u32,
+    /// Expected HTTP status for active check.
+    #[serde(default = "default_hc_status")]
+    pub expected_status: u16,
+}
+
+impl Default for HealthCheckConfig {
+    fn default() -> Self {
+        Self {
+            path: default_hc_path(),
+            interval_ms: default_hc_interval_ms(),
+            unhealthy_threshold: default_hc_unhealthy(),
+            healthy_threshold: default_hc_healthy(),
+            expected_status: default_hc_status(),
+        }
+    }
+}
+
+fn default_hc_path() -> String {
+    "/health".into()
+}
+
+fn default_hc_interval_ms() -> u64 {
+    5_000
+}
+
+fn default_hc_unhealthy() -> u32 {
+    3
+}
+
+fn default_hc_healthy() -> u32 {
+    2
+}
+
+fn default_hc_status() -> u16 {
+    200
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CircuitBreakerConfig {
+    /// Failures before opening the circuit.
+    #[serde(default = "default_cb_failure")]
+    pub failure_threshold: u32,
+    /// Successes in half-open before closing.
+    #[serde(default = "default_cb_success")]
+    pub success_threshold: u32,
+    /// Open state duration in milliseconds.
+    #[serde(default = "default_cb_open_ms")]
+    pub open_ms: u64,
+}
+
+impl Default for CircuitBreakerConfig {
+    fn default() -> Self {
+        Self {
+            failure_threshold: default_cb_failure(),
+            success_threshold: default_cb_success(),
+            open_ms: default_cb_open_ms(),
+        }
+    }
+}
+
+fn default_cb_failure() -> u32 {
+    5
+}
+
+fn default_cb_success() -> u32 {
+    2
+}
+
+fn default_cb_open_ms() -> u64 {
+    10_000
+}

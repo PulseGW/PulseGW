@@ -1,0 +1,15 @@
+[package]
+name = "pulsegw-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PulseGW core domain types, routing table, and shared state"
+
+[dependencies]
+arc-swap = { workspace = true }
+http = { workspace = true }
+matchit = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }

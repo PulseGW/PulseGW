@@ -1,0 +1,21 @@
+[package]
+name = "pulsegw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PulseGW API Gateway binary"
+
+[[bin]]
+name = "pulsegw"
+path = "src/main.rs"
+
+[dependencies]
+pulsegw-admin = { workspace = true }
+pulsegw-config = { workspace = true }
+pulsegw-core = { workspace = true }
+pulsegw-metrics = { workspace = true }
+pulsegw-proxy = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }

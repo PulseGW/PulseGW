@@ -1,0 +1,13 @@
+[package]
+name = "pulsegw-metrics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PulseGW tracing and Prometheus metrics"
+
+[dependencies]
+anyhow = { workspace = true }
+metrics = { workspace = true }
+metrics-exporter-prometheus = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
