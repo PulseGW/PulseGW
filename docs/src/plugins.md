@@ -10,7 +10,8 @@ Built-ins (attach on routes):
 | `api-key-auth` | Static API keys |
 | `key-auth` | Consumer directory keys |
 | `acl` | Consumer allow/deny |
-| `jwt-auth` | JWT (`HS256` secret, or `RS256` via `public_key_pem` / `jwks_url`) |
+| `jwt-auth` | JWT (`HS256` / `RS256`); `jwks_url` or `oidc_discovery_url`, optional `issuer` / `audience` |
+| `oidc-auth` | Browser OIDC login (auth code + PKCE); session cookie; callback path |
 | `proxy-rewrite` | Path/host/header rewrite |
 | `request-id` | Request id propagation |
 | `ip-restriction` | IP allow/deny |

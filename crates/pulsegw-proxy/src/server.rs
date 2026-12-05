@@ -28,6 +28,7 @@ use crate::forward::{
     build_client_with_connect_timeout, build_http_client, error_response, forward_request_with,
     is_grpc_request, ForwardError, HttpClient,
 };
+use crate::discovery::spawn_discovery_watchers;
 use crate::health::spawn_health_checkers;
 use crate::stream::serve_tcp_listener;
 use crate::tls::load_tls_acceptor;
@@ -105,6 +106,7 @@ impl ProxyServer {
             anyhow::bail!("at least one listener is required");
         }
         spawn_health_checkers(self.state.clone());
+        spawn_discovery_watchers(self.state.clone());
 
         let mut set = JoinSet::new();
         for listener in listeners {

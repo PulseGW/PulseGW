@@ -11,7 +11,9 @@ use crate::consumer::Consumer;
 use crate::error::{CoreError, CoreResult};
 use crate::peer::PeerState;
 use crate::route::{normalize_host, Route, RouteId, RouteMatch};
-use crate::upstream::{LbAlgorithm, PeerPickHint, Scheme, Upstream, UpstreamId};
+use crate::upstream::{
+    DiscoveryConfig, LbAlgorithm, PeerPickHint, Scheme, Upstream, UpstreamId,
+};
 use crate::GatewayConfig;
 
 /// Runtime view of an upstream with shared peer state and LB counter.
@@ -29,6 +31,7 @@ pub struct UpstreamRuntime {
     pub sticky_cookie: Option<String>,
     pub client_cert_file: Option<String>,
     pub client_key_file: Option<String>,
+    pub discovery: Option<DiscoveryConfig>,
 }
 
 impl UpstreamRuntime {
@@ -41,7 +44,7 @@ impl UpstreamRuntime {
         upstream: &Upstream,
         previous: Option<&UpstreamRuntime>,
     ) -> CoreResult<Self> {
-        if upstream.nodes.is_empty() {
+        if upstream.nodes.is_empty() && upstream.discovery.is_none() {
             return Err(CoreError::EmptyUpstream(upstream.id.clone()));
         }
         let peers = upstream
@@ -78,6 +81,7 @@ impl UpstreamRuntime {
             sticky_cookie: upstream.sticky_cookie.clone(),
             client_cert_file: upstream.client_cert_file.clone(),
             client_key_file: upstream.client_key_file.clone(),
+            discovery: upstream.discovery.clone(),
         })
     }
 
@@ -298,6 +302,7 @@ impl RoutingTable {
                 sticky_cookie: rt.sticky_cookie.clone(),
                 client_cert_file: rt.client_cert_file.clone(),
                 client_key_file: rt.client_key_file.clone(),
+                discovery: rt.discovery.clone(),
             })
             .collect();
 
@@ -473,6 +478,7 @@ mod tests {
                 sticky_cookie: None,
                 client_cert_file: None,
                 client_key_file: None,
+                discovery: None,
             }],
             consumers: vec![],
         }
@@ -575,6 +581,7 @@ mod tests {
             sticky_cookie: None,
             client_cert_file: None,
             client_key_file: None,
+            discovery: None,
         };
         let rt = UpstreamRuntime::from_upstream(&up).unwrap();
         let mut counts = [0u32; 2];
@@ -610,6 +617,7 @@ mod tests {
             sticky_cookie: None,
             client_cert_file: None,
             client_key_file: None,
+            discovery: None,
         };
         let rt = UpstreamRuntime::from_upstream(&up).unwrap();
         rt.peers[0].acquire();

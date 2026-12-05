@@ -62,6 +62,17 @@ upstreams:
         port: 9003
         weight: 1
 
+  # DNS discovery example (uncomment / point at a real name):
+  # - id: discovered
+  #   scheme: http
+  #   lb: round_robin
+  #   discovery:
+  #     type: dns
+  #     name: httpbin
+  #     port: 80
+  #     refresh_ms: 5000
+  #   nodes: []
+
 routes:
   - id: echo-route
     uri: /echo/*
@@ -104,7 +115,20 @@ routes:
       - name: jwt-auth
         enabled: false
         config:
+          algorithm: HS256
           secret: "change-me-in-production"
+          # RS256 / OIDC resource server:
+          # algorithm: RS256
+          # oidc_discovery_url: "https://idp.example/.well-known/openid-configuration"
+          # issuer: "https://idp.example/"
+          # audience: "pulsegw"
+      # - name: oidc-auth
+      #   enabled: true
+      #   config:
+      #     discovery_url: "https://idp.example/.well-known/openid-configuration"
+      #     client_id: "pulsegw"
+      #     redirect_uri: "https://gw.example/_pulsegw/oidc/callback"
+      #     session_secret: "change-me-session-secret-16+"
 
   - id: canary-demo
     uri: /canary/*
