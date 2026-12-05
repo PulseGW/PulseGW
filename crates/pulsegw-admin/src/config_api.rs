@@ -179,6 +179,115 @@ pub async fn import_config(
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ConfigBackup {
+    pub current: u64,
+    pub versions: Vec<ConfigBackupEntry>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct ConfigBackupEntry {
+    pub meta: ConfigVersionMeta,
+    pub payload: GatewayConfig,
+}
+
+pub async fn backup_config(State(state): State<AdminAppState>) -> Json<ConfigBackup> {
+    let versions = state
+        .store
+        .export_all()
+        .into_iter()
+        .map(|v| ConfigBackupEntry {
+            meta: v.meta,
+            payload: redact_gateway_config(&v.payload),
+        })
+        .collect();
+    Json(ConfigBackup {
+        current: state.store.current_version(),
+        versions,
+    })
+}
+
+pub async fn restore_config(
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
+    Json(body): Json<ConfigBackup>,
+) -> Response {
+    if principal.role < pulsegw_core::AdminRole::Admin {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "forbidden",
+                "required_role": "admin",
+            })),
+        )
+            .into_response();
+    }
+    if let Err(resp) = store::check_if_match(&headers, &state.store) {
+        return resp;
+    }
+    if body.versions.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"backup has no versions"})),
+        )
+            .into_response();
+    }
+
+    let entries: Vec<store::ConfigVersion> = body
+        .versions
+        .into_iter()
+        .map(|v| store::ConfigVersion {
+            meta: v.meta,
+            payload: v.payload,
+        })
+        .collect();
+    let Some(latest) = entries.last().map(|e| e.payload.clone()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"empty backup"})),
+        )
+            .into_response();
+    };
+
+    let _guard = state.app.write_lock.lock().await;
+    if let Err(resp) =
+        crate::changes_api::ensure_direct_mutation_allowed(&state, &principal, "config.restore")
+    {
+        return resp;
+    }
+    if let Err(e) = state.store.restore_history(entries) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e})),
+        )
+            .into_response();
+    }
+    if let Err(err) = install_authored_config(&state, &latest) {
+        return err.into_response();
+    }
+    let version = state.store.current_version();
+    let event = audit::record_mutation(
+        &principal,
+        &state.audit,
+        "config.restore",
+        "config",
+        &version.to_string(),
+        "ok",
+    );
+    info!(version, "config backup restored");
+    let mut resp = (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "status": "ok",
+            "version": version,
+        })),
+    )
+        .into_response();
+    resp = with_audit_header(resp, &event.id);
+    with_config_version_header(resp, version)
+}
+
 pub async fn rollback_config(
     State(state): State<AdminAppState>,
     Extension(principal): Extension<AdminPrincipal>,

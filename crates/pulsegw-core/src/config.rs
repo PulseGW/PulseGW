@@ -189,6 +189,9 @@ pub struct AdminConfig {
     /// GitOps / change-request gates for production mutations.
     #[serde(default)]
     pub gitops: Option<AdminGitopsConfig>,
+    /// Control-plane HA / leader election.
+    #[serde(default)]
+    pub ha: Option<AdminHaConfig>,
 }
 
 impl Default for AdminConfig {
@@ -199,6 +202,7 @@ impl Default for AdminConfig {
             oidc: None,
             rbac: None,
             gitops: None,
+            ha: None,
         }
     }
 }
@@ -216,6 +220,49 @@ pub struct AdminGitopsConfig {
     /// When true, webhook creates an approved change and applies immediately.
     #[serde(default)]
     pub auto_apply_webhook: bool,
+}
+
+/// File-lease leader election for multi-replica control planes.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdminHaConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Shared filesystem path for the lease JSON file.
+    #[serde(default = "default_lease_path")]
+    pub lease_path: String,
+    #[serde(default = "default_lease_ttl")]
+    pub lease_ttl_secs: u64,
+    #[serde(default = "default_lease_renew")]
+    pub renew_secs: u64,
+    /// Stable instance id (default: random UUID at boot).
+    #[serde(default)]
+    pub instance_id: Option<String>,
+    /// URL peers should forward writes to when this instance holds the lease.
+    #[serde(default)]
+    pub advertise_url: Option<String>,
+}
+
+impl Default for AdminHaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            lease_path: default_lease_path(),
+            lease_ttl_secs: default_lease_ttl(),
+            renew_secs: default_lease_renew(),
+            instance_id: None,
+            advertise_url: None,
+        }
+    }
+}
+
+fn default_lease_path() -> String {
+    "/tmp/pulsegw-cp.lease".into()
+}
+fn default_lease_ttl() -> u64 {
+    10
+}
+fn default_lease_renew() -> u64 {
+    3
 }
 
 fn default_admin_address() -> String {

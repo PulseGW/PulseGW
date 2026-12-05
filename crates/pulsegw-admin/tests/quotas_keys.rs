@@ -25,6 +25,7 @@ async fn spawn_admin() -> SocketAddr {
             oidc: None,
             rbac: None,
             gitops: None,
+            ha: None,
         },
         tenants: vec![Tenant {
             id: "acme".into(),

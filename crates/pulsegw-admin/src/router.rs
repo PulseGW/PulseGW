@@ -20,9 +20,10 @@ use crate::changes_api::{
     reject_change,
 };
 use crate::config_api::{
-    export_config, get_config_status, get_config_version, import_config, list_config_versions,
-    rollback_config,
+    backup_config, export_config, get_config_status, get_config_version, import_config,
+    list_config_versions, restore_config, rollback_config,
 };
+use crate::ha::{ha_status, require_leader_or_forward, LeaderElector};
 use crate::handlers::{
     delete_consumer, delete_route, delete_upstream, get_route, get_upstream, health,
     list_consumers, list_listeners, list_plugins, list_routes, list_upstream_peers, list_upstreams,
@@ -50,6 +51,7 @@ pub struct AdminApp {
     pub store: Arc<VersionedConfigStore>,
     pub secrets: Arc<SecretRegistry>,
     pub changes: Arc<ChangeStore>,
+    pub ha: Arc<LeaderElector>,
 }
 
 impl AdminApp {
@@ -71,6 +73,12 @@ impl AdminApp {
                 .store(std::sync::Arc::new(resolved.admin));
         }
         store.seed(&boot, "bootstrap", Some("process start"));
+        let admin_cfg = state.admin_config.load();
+        let advertise = format!("http://{}", admin_cfg.address);
+        let ha = match admin_cfg.ha.as_ref() {
+            Some(cfg) => LeaderElector::spawn(cfg, advertise),
+            None => LeaderElector::disabled(),
+        };
         Self {
             state,
             metrics,
@@ -78,6 +86,7 @@ impl AdminApp {
             store,
             secrets,
             changes: Arc::new(ChangeStore::default()),
+            ha,
         }
     }
 }
@@ -90,6 +99,7 @@ pub struct AdminAppState {
     pub store: Arc<VersionedConfigStore>,
     pub secrets: Arc<SecretRegistry>,
     pub changes: Arc<ChangeStore>,
+    pub ha: Arc<LeaderElector>,
 }
 
 impl From<&AdminApp> for AdminAppState {
@@ -100,6 +110,7 @@ impl From<&AdminApp> for AdminAppState {
             store: app.store.clone(),
             secrets: app.secrets.clone(),
             changes: app.changes.clone(),
+            ha: app.ha.clone(),
         }
     }
 }
@@ -132,8 +143,10 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
         .route("/admin/audit", get(audit::list_audit))
         .route("/admin/config", get(get_config_status))
         .route("/admin/config/export", get(export_config))
+        .route("/admin/config/backup", get(backup_config))
         .route("/admin/config/versions", get(list_config_versions))
         .route("/admin/config/versions/{version}", get(get_config_version))
+        .route("/admin/ha", get(ha_status))
         .route("/admin/secrets", get(list_secrets))
         .route("/admin/metrics", metrics_route)
         .route("/admin/plugins", get(list_plugins))
@@ -210,6 +223,7 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
             .route("/admin/upstreams/{id}/peers", get(list_upstream_peers))
             .route("/admin/config/reload", axum::routing::post(reload_config))
             .route("/admin/config/import", axum::routing::post(import_config))
+            .route("/admin/config/restore", axum::routing::post(restore_config))
             .route(
                 "/admin/config/versions/{version}/rollback",
                 axum::routing::post(rollback_config),
@@ -264,6 +278,10 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
 
     router
         .layer(Extension(surface))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_leader_or_forward,
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_bearer,

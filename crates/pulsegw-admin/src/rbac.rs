@@ -14,6 +14,7 @@ pub fn required_role(method: &Method, path: &str) -> AdminRole {
         Method::GET | Method::HEAD => AdminRole::Viewer,
         Method::POST if path == "/admin/config/reload" => AdminRole::Admin,
         Method::POST if path == "/admin/config/import" => AdminRole::Admin,
+        Method::POST if path == "/admin/config/restore" => AdminRole::Admin,
         Method::POST if path.starts_with("/admin/config/versions/") && path.ends_with("/rollback") => {
             AdminRole::Admin
         }

@@ -37,6 +37,7 @@ async fn spawn_admin(require_approval: bool) -> SocketAddr {
                 webhook_token: Some("hook-secret".into()),
                 auto_apply_webhook: false,
             }),
+            ha: None,
         },
         tenants: vec![],
         routes: vec![],

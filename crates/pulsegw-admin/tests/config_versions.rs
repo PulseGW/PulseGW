@@ -30,6 +30,7 @@ fn sample_config(admin_port: u16) -> GatewayConfig {
             oidc: None,
             rbac: None,
             gitops: None,
+            ha: None,
         },
         tenants: vec![],
         routes: vec![Route {

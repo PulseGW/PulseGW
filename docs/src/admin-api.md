@@ -26,8 +26,11 @@ Bearer token = YAML `admin.token` or `PULSEGW_ADMIN_TOKEN`, **or** (when configu
 | GET | `/admin/config/versions` | Version list (newest first) |
 | GET | `/admin/config/versions/{v}` | Snapshot meta + payload |
 | GET | `/admin/config/export` | Live config (`?format=json\|yaml`) |
+| GET | `/admin/config/backup` | Full version history backup |
 | POST | `/admin/config/import` | Replace live config from body |
+| POST | `/admin/config/restore` | Restore from backup (admin) |
 | POST | `/admin/config/versions/{v}/rollback` | Restore snapshot (new version) |
+| GET | `/admin/ha` | CP leader election status |
 | GET/POST | `/admin/changes` | List / create change requests |
 | GET | `/admin/changes/{id}` | Change detail |
 | POST | `/admin/changes/{id}/approve` | Approve (admin) |

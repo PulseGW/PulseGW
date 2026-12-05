@@ -20,6 +20,7 @@
 - [GitOps changes](./gitops.md)
 - [WAF & validation](./waf.md)
 - [AI FinOps](./ai-finops.md)
+- [HA control plane](./ha-control-plane.md)
 - [Service discovery](./discovery.md)
 - [Operations](./operations.md)
 

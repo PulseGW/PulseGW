@@ -6,6 +6,7 @@ mod change_store;
 mod changes_api;
 mod config_api;
 mod consumers_api;
+mod ha;
 mod handlers;
 mod principal;
 mod rbac;

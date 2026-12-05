@@ -17,7 +17,7 @@ use serde::Serialize;
 
 const DEFAULT_CAPACITY: usize = 256;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub struct ConfigVersionMeta {
     pub version: u64,
     pub hash: String,
@@ -123,6 +123,36 @@ impl VersionedConfigStore {
             return None;
         }
         self.get(v).map(|c| c.meta)
+    }
+
+    /// Full history for backup (oldest → newest).
+    pub fn export_all(&self) -> Vec<ConfigVersion> {
+        let Ok(guard) = self.versions.lock() else {
+            return Vec::new();
+        };
+        guard.iter().cloned().collect()
+    }
+
+    /// Replace history from a backup (keeps version numbers). Applies last payload via caller.
+    pub fn restore_history(&self, versions: Vec<ConfigVersion>) -> Result<u64, String> {
+        if versions.is_empty() {
+            return Err("backup has no versions".into());
+        }
+        let mut sorted = versions;
+        sorted.sort_by_key(|v| v.meta.version);
+        let last = sorted.last().map(|v| v.meta.version).unwrap_or(0);
+        let Ok(mut guard) = self.versions.lock() else {
+            return Err("store lock poisoned".into());
+        };
+        guard.clear();
+        for v in sorted {
+            guard.push_back(v);
+        }
+        while guard.len() > self.capacity {
+            guard.pop_front();
+        }
+        self.current.store(last, Ordering::Relaxed);
+        Ok(last)
     }
 }
 
