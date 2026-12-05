@@ -1,21 +1,46 @@
 # Admin API
 
-Bearer token required (YAML `admin.token` or `PULSEGW_ADMIN_TOKEN`), except `GET /admin/health` (probes).
+Base URL example: `http://127.0.0.1:9180`.
+
+## Authentication
+
+Bearer token = YAML `admin.token` or `PULSEGW_ADMIN_TOKEN`, **or** (when configured) a JWT validated via `admin.oidc`. See [Authentication](./authentication.md).
+
+| Path | Auth |
+|------|------|
+| `GET /admin/health` | None |
+| `GET /admin/auth/methods` | None |
+| All other `/admin/*` | Bearer |
+
+`--role data` exposes a reduced surface (health, metrics, read-only lists). `--role control` / `all` expose full CRUD.
+
+## Endpoints
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/admin/health` | Liveness (unauthenticated) |
-| GET | `/admin/metrics` | Prometheus (authenticated) |
+| GET | `/admin/health` | Liveness + route/upstream counts |
+| GET | `/admin/auth/methods` | `{ "token": true, "oidc": {…}\|null }` |
+| GET | `/admin/metrics` | Prometheus text |
 | GET/POST | `/admin/routes` | List / upsert |
 | GET/PUT/DELETE | `/admin/routes/{id}` | CRUD |
 | GET/POST | `/admin/upstreams` | List / upsert |
 | GET/PUT/DELETE | `/admin/upstreams/{id}` | CRUD |
-| GET | `/admin/upstreams/{id}/peers` | Live peer health / circuit |
-| POST | `/admin/config/reload` | Reload YAML from disk (GitOps) |
-| GET/POST | `/admin/consumers` | Consumers |
-| DELETE | `/admin/consumers/{username}` | Delete consumer |
+| GET | `/admin/upstreams/{id}/peers` | Live peer health / circuit / conns |
+| POST | `/admin/config/reload` | Reload YAML from disk |
+| GET/POST | `/admin/consumers` | List / upsert |
+| PUT/DELETE | `/admin/consumers/{username}` | Upsert / delete |
 | POST | `/admin/plugins/wasm` | Validate WASM module path |
 
-Config file mtime is also polled (`--config-watch-secs`, default `2`; `0` disables).
+## Bodies
 
-Admin mutations update memory only unless `PULSEGW_PERSIST_CONFIG=1`. Listener / `admin.address` changes on disk → reload returns **409** (restart required). Routes may set `hosts: []` (any) or explicit hostnames.
+Upsert bodies match config shapes ([Configuration](./configuration.md)): `Route`, `Upstream` (including `discovery`), `Consumer`.
+
+CORS: mirrors request origin; methods GET/POST/PUT/DELETE/OPTIONS; header `Authorization`.
+
+## Reload semantics
+
+- Success: new `RoutingTable` swapped via `arc-swap`
+- **409:** listener / admin bind change requires restart
+- Persist: off unless `PULSEGW_PERSIST_CONFIG=1` (or `--role control`)
+
+File watch: `--config-watch-secs` (default `2`).

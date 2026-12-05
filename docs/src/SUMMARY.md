@@ -2,14 +2,32 @@
 
 [Introduction](./introduction.md)
 
+# Getting started
+
 - [Quick start](./quick-start.md)
+- [Configuration reference](./configuration.md)
+- [Deployment](./deployment.md)
+
+# Concepts
+
 - [Architecture](./architecture.md)
+- [Authentication](./authentication.md)
+- [Service discovery](./discovery.md)
+- [Operations](./operations.md)
+
+# Reference
+
 - [Admin API](./admin-api.md)
 - [Plugins](./plugins.md)
 - [WASM plugins](./wasm.md)
 - [Lua plugins](./lua.md)
 - [Ext-plugin](./ext-plugin.md)
-- [Kubernetes](./kubernetes.md)
-- [Version matrix](./version-matrix.md)
 - [Observability](./observability.md)
+- [Version matrix](./version-matrix.md)
+
+# Recipes
+
+- [Cookbook](./cookbook.md)
+- [Kubernetes](./kubernetes.md)
+- [Troubleshooting](./troubleshooting.md)
 - [Benchmarks](./benchmarks.md)

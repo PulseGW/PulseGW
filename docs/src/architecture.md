@@ -31,43 +31,11 @@ TLS listeners may set `client_ca_file` to require client certs (mTLS). Upstreams
 
 ## Upstream discovery
 
-Static `nodes` remain the default. Set `discovery` for DNS A/AAAA or Consul:
+Static `nodes` and/or DNS / Consul `discovery`. Peers refresh in the background; health/circuit state is preserved for stable `host:port`. Details and YAML: [Service discovery](./discovery.md).
 
-```yaml
-upstreams:
-  - id: api
-    discovery:
-      type: dns
-      name: api.default.svc.cluster.local
-      port: 80
-      refresh_ms: 5000
-    nodes: []
-  - id: from-consul
-    discovery:
-      type: consul
-      name: payments
-      port: 8080          # fallback if Service.Port is 0
-      consul_url: http://127.0.0.1:8500
-      consul_tag: prod    # optional
-      refresh_ms: 5000
-    nodes: []
-```
+## Auth / OIDC
 
-Discovered peers merge into the routing table (health/circuit state preserved for stable `host:port`).
+- Data plane: `jwt-auth` (API), `oidc-auth` (browser)
+- Admin: static token and optional `admin.oidc`
 
-## OIDC
-
-- **API resource server:** `jwt-auth` with `oidc_discovery_url` / `jwks_url` + `issuer` / `audience`. Supports **RS256** and **ES256** (JWKS `kty: EC` / P-256).
-- **Browser SSO (data plane):** `oidc-auth` (authorization code + PKCE, signed session cookie).
-- **Admin console:** set `admin.oidc` so Admin API accepts IdP Bearer JWTs; Admin UI shows **Sign in with OIDC** (SPA PKCE). Static `admin.token` still works.
-
-```yaml
-admin:
-  address: 0.0.0.0:9180
-  token: pulsegw-dev-token
-  oidc:
-    discovery_url: https://idp.example/.well-known/openid-configuration
-    client_id: pulsegw-admin
-    audience: pulsegw-admin
-    scopes: openid profile
-```
+Full reference: [Authentication](./authentication.md).
