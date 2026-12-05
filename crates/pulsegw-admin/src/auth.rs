@@ -9,12 +9,9 @@ pub async fn require_bearer(
     req: Request,
     next: Next,
 ) -> Response {
-    // CORS preflight and local ops scrapers skip bearer auth.
+    // CORS preflight and kubelet liveness/readiness skip bearer auth.
     let path = req.uri().path();
-    if req.method() == axum::http::Method::OPTIONS
-        || path == "/admin/health"
-        || path == "/admin/metrics"
-    {
+    if req.method() == axum::http::Method::OPTIONS || path == "/admin/health" {
         return next.run(req).await;
     }
 
@@ -24,7 +21,7 @@ pub async fn require_bearer(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
 
-    let expected = format!("Bearer {}", state.admin_token);
+    let expected = format!("Bearer {}", state.admin_config.load().token);
     if auth != expected {
         return (
             StatusCode::UNAUTHORIZED,

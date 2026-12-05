@@ -229,6 +229,7 @@ async fn admin_hot_reload_adds_route() {
         id: "v2".into(),
         uri: "/v2/*".into(),
         methods: vec!["GET".into()],
+        hosts: vec![],
         upstream_id: "echo".into(),
         plugins: vec![],
         priority: 5,
@@ -356,6 +357,7 @@ fn routing_table_rejects_duplicate_route() {
         id: "r".into(),
         uri: "/a".into(),
         methods: vec![],
+        hosts: vec![],
         upstream_id: "u".into(),
         plugins: vec![],
         priority: 0,
@@ -426,7 +428,8 @@ async fn persists_admin_route_to_disk() {
     std::fs::write(&config_path, &yaml).unwrap();
     let cfg = load_from_yaml(&yaml).unwrap();
     let table = RoutingTable::build(&cfg).unwrap();
-    let state = AppState::from_gateway(table, &cfg, Some(config_path.clone()));
+    let state = AppState::from_gateway(table, &cfg, Some(config_path.clone()))
+        .with_persist_to_disk(true);
 
     tokio::spawn({
         let state = state.clone();
@@ -454,6 +457,7 @@ async fn persists_admin_route_to_disk() {
         id: "persisted".into(),
         uri: "/persisted".into(),
         methods: vec!["GET".into()],
+        hosts: vec![],
         upstream_id: "echo".into(),
         plugins: vec![],
         priority: 1,

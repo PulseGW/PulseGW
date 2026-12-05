@@ -10,7 +10,7 @@ Built-ins (attach on routes):
 | `api-key-auth` | Static API keys |
 | `key-auth` | Consumer directory keys |
 | `acl` | Consumer allow/deny |
-| `jwt-auth` | JWT validation |
+| `jwt-auth` | JWT (`HS256` secret, or `RS256` via `public_key_pem` / `jwks_url`) |
 | `proxy-rewrite` | Path/host/header rewrite |
 | `request-id` | Request id propagation |
 | `ip-restriction` | IP allow/deny |

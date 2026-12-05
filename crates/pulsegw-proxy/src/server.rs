@@ -10,7 +10,9 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
-use pulsegw_core::{AppState, ListenerConfig, ListenerProtocol, PeerPickHint, UpstreamRuntime};
+use pulsegw_core::{
+    AppState, ListenerConfig, ListenerProtocol, PeerPickHint, RouteMatch, UpstreamRuntime,
+};
 use pulsegw_metrics::{
     record_circuit_open, record_request, record_upstream_error, record_upstream_latency,
 };
@@ -221,8 +223,19 @@ impl ProxyServer {
         let upgrade = is_upgrade_request(req.headers());
 
         let table = self.state.load_table();
-        let Some(route) = table.match_route(&path, &method) else {
-            return error_response(StatusCode::NOT_FOUND, "route not found");
+        let host_hdr = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let route = match table.match_route(&path, &method, host_hdr.as_deref()) {
+            RouteMatch::Found(r) => r,
+            RouteMatch::MethodNotAllowed => {
+                return error_response(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+            }
+            RouteMatch::NotFound => {
+                return error_response(StatusCode::NOT_FOUND, "route not found");
+            }
         };
 
         let plugin_chain = match self.plugins.chain_for(&route.plugins) {

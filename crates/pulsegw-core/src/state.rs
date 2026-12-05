@@ -10,7 +10,7 @@ use crate::config::{AdminConfig, HealthCheckConfig, ListenerConfig, TimeoutConfi
 use crate::consumer::Consumer;
 use crate::error::{CoreError, CoreResult};
 use crate::peer::PeerState;
-use crate::route::{Route, RouteId};
+use crate::route::{normalize_host, Route, RouteId, RouteMatch};
 use crate::upstream::{LbAlgorithm, PeerPickHint, Scheme, Upstream, UpstreamId};
 use crate::GatewayConfig;
 
@@ -33,6 +33,14 @@ pub struct UpstreamRuntime {
 
 impl UpstreamRuntime {
     pub fn from_upstream(upstream: &Upstream) -> CoreResult<Self> {
+        Self::from_upstream_preserving(upstream, None)
+    }
+
+    /// Rebuild runtime, reusing `PeerState` arcs for matching `host:port` when `previous` is set.
+    pub fn from_upstream_preserving(
+        upstream: &Upstream,
+        previous: Option<&UpstreamRuntime>,
+    ) -> CoreResult<Self> {
         if upstream.nodes.is_empty() {
             return Err(CoreError::EmptyUpstream(upstream.id.clone()));
         }
@@ -41,14 +49,28 @@ impl UpstreamRuntime {
             .iter()
             .cloned()
             .enumerate()
-            .map(|(i, n)| Arc::new(PeerState::new(n, i)))
+            .map(|(i, n)| {
+                if let Some(prev) = previous {
+                    if let Some(existing) = prev
+                        .peers
+                        .iter()
+                        .find(|p| p.node.host == n.host && p.node.port == n.port)
+                    {
+                        // Keep health/circuit atomics for the same host:port.
+                        return Arc::clone(existing);
+                    }
+                }
+                Arc::new(PeerState::new(n, i))
+            })
             .collect();
         Ok(Self {
             id: upstream.id.clone(),
             scheme: upstream.scheme,
             lb: upstream.lb,
             peers,
-            rr_counter: AtomicUsize::new(0),
+            rr_counter: previous
+                .map(|p| AtomicUsize::new(p.rr_counter.load(std::sync::atomic::Ordering::Relaxed)))
+                .unwrap_or_else(|| AtomicUsize::new(0)),
             health_check: upstream.health_check.clone(),
             circuit_breaker: upstream.circuit_breaker.clone(),
             timeout: TimeoutConfig::default(),
@@ -147,8 +169,8 @@ fn fnv1a(input: &str) -> usize {
 /// Immutable routing snapshot swapped atomically via ArcSwap.
 #[derive(Debug)]
 pub struct RoutingTable {
-    /// Path → RouteId (method filtering happens after match).
-    pub matcher: Router<RouteId>,
+    /// Path pattern → candidate route ids (priority desc). Host/method filtered after match.
+    pub matcher: Router<Vec<RouteId>>,
     pub routes: HashMap<RouteId, Arc<Route>>,
     pub upstreams: HashMap<UpstreamId, Arc<UpstreamRuntime>>,
     /// Routes sorted by priority descending for rebuild determinism.
@@ -157,20 +179,32 @@ pub struct RoutingTable {
 
 impl RoutingTable {
     pub fn build(config: &GatewayConfig) -> CoreResult<Self> {
+        Self::build_preserving(config, None)
+    }
+
+    pub fn build_preserving(
+        config: &GatewayConfig,
+        previous: Option<&RoutingTable>,
+    ) -> CoreResult<Self> {
         let mut upstreams = HashMap::new();
         for up in &config.upstreams {
             if upstreams.contains_key(&up.id) {
                 return Err(CoreError::DuplicateUpstream(up.id.clone()));
             }
-            upstreams.insert(up.id.clone(), Arc::new(UpstreamRuntime::from_upstream(up)?));
+            let prev_up = previous.and_then(|t| t.upstreams.get(&up.id)).map(|a| a.as_ref());
+            upstreams.insert(
+                up.id.clone(),
+                Arc::new(UpstreamRuntime::from_upstream_preserving(up, prev_up)?),
+            );
         }
 
         let mut routes_sorted = config.routes.clone();
         routes_sorted.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.id.cmp(&b.id)));
 
-        let mut matcher = Router::new();
         let mut routes = HashMap::new();
         let mut route_order = Vec::new();
+        // uri pattern → route ids in priority order
+        let mut by_uri: HashMap<String, Vec<RouteId>> = HashMap::new();
 
         for route in routes_sorted {
             if routes.contains_key(&route.id) {
@@ -184,15 +218,19 @@ impl RoutingTable {
             }
 
             let uri = normalize_uri(&route.uri);
-            matcher.insert(uri.clone(), route.id.clone()).map_err(|source| {
+            by_uri.entry(uri).or_default().push(route.id.clone());
+            route_order.push(route.id.clone());
+            routes.insert(route.id.clone(), Arc::new(route));
+        }
+
+        let mut matcher = Router::new();
+        for (uri, ids) in by_uri {
+            matcher.insert(uri.clone(), ids).map_err(|source| {
                 CoreError::InvalidRouteUri {
-                    uri: route.uri.clone(),
+                    uri,
                     source,
                 }
             })?;
-
-            route_order.push(route.id.clone());
-            routes.insert(route.id.clone(), Arc::new(route));
         }
 
         Ok(Self {
@@ -203,17 +241,39 @@ impl RoutingTable {
         })
     }
 
+    /// Match by path, optional Host header, and method.
+    ///
+    /// When several routes share a path pattern, higher `priority` wins among
+    /// candidates that accept the host; method filtering yields 405 vs 404.
     pub fn match_route(
         &self,
         path: &str,
         method: &http::Method,
-    ) -> Option<Arc<Route>> {
-        let matched = self.matcher.at(path).ok()?;
-        let route = self.routes.get(matched.value)?;
-        if route.allows_method(method) {
-            Some(Arc::clone(route))
+        host: Option<&str>,
+    ) -> RouteMatch {
+        let Ok(matched) = self.matcher.at(path) else {
+            return RouteMatch::NotFound;
+        };
+        let req_host = normalize_host(host.unwrap_or(""));
+
+        let mut host_hit = false;
+        for id in matched.value.iter() {
+            let Some(route) = self.routes.get(id) else {
+                continue;
+            };
+            if !route.allows_host(&req_host) {
+                continue;
+            }
+            host_hit = true;
+            if route.allows_method(method) {
+                return RouteMatch::Found(Arc::clone(route));
+            }
+        }
+
+        if host_hit {
+            RouteMatch::MethodNotAllowed
         } else {
-            None
+            RouteMatch::NotFound
         }
     }
 
@@ -269,6 +329,16 @@ fn normalize_uri(uri: &str) -> String {
     uri.to_string()
 }
 
+fn env_persist_config() -> bool {
+    match std::env::var("PULSEGW_PERSIST_CONFIG") {
+        Ok(v) => matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        Err(_) => false,
+    }
+}
+
 /// Shared application state. Read path is lock-free via ArcSwap.
 #[derive(Clone)]
 pub struct AppState {
@@ -278,6 +348,8 @@ pub struct AppState {
     pub write_lock: Arc<tokio::sync::Mutex<()>>,
     /// Optional path for Admin CRUD YAML write-back.
     pub config_path: Arc<Option<PathBuf>>,
+    /// When true, Admin mutations write YAML back to `config_path` (opt-in via `PULSEGW_PERSIST_CONFIG=1`).
+    pub persist_to_disk: bool,
     /// Listeners preserved across hot-reload (not part of RoutingTable).
     pub listeners: Arc<ArcSwap<Vec<ListenerConfig>>>,
     /// Admin bind/token metadata preserved for config persistence.
@@ -294,6 +366,7 @@ impl AppState {
             admin_token: Arc::new(token.clone()),
             write_lock: Arc::new(tokio::sync::Mutex::new(())),
             config_path: Arc::new(None),
+            persist_to_disk: env_persist_config(),
             listeners: Arc::new(ArcSwap::from_pointee(vec![ListenerConfig {
                 address: "0.0.0.0:0".into(),
                 tls: None,
@@ -318,10 +391,17 @@ impl AppState {
             admin_token: Arc::new(config.admin.token.clone()),
             write_lock: Arc::new(tokio::sync::Mutex::new(())),
             config_path: Arc::new(config_path),
+            persist_to_disk: env_persist_config(),
             listeners: Arc::new(ArcSwap::from_pointee(config.listeners.clone())),
             admin_config: Arc::new(ArcSwap::from_pointee(config.admin.clone())),
             consumers: Arc::new(ArcSwap::from_pointee(consumer_key_index(&config.consumers))),
         }
+    }
+
+    /// Enable/disable YAML write-back (tests).
+    pub fn with_persist_to_disk(mut self, enabled: bool) -> Self {
+        self.persist_to_disk = enabled;
+        self
     }
 
     pub fn load_table(&self) -> arc_swap::Guard<Arc<RoutingTable>> {
@@ -372,6 +452,7 @@ mod tests {
                 id: "r1".into(),
                 uri: "/api/*".into(),
                 methods: vec!["GET".into()],
+                hosts: vec![],
                 upstream_id: "u1".into(),
                 plugins: vec![],
                 priority: 0,
@@ -400,13 +481,64 @@ mod tests {
     #[test]
     fn builds_and_matches_wildcard() {
         let table = RoutingTable::build(&sample_config()).unwrap();
-        let route = table
-            .match_route("/api/v1/hello", &http::Method::GET)
-            .expect("match");
-        assert_eq!(route.id, "r1");
-        assert!(table
-            .match_route("/api/v1/hello", &http::Method::POST)
-            .is_none());
+        match table.match_route("/api/v1/hello", &http::Method::GET, None) {
+            RouteMatch::Found(route) => assert_eq!(route.id, "r1"),
+            other => panic!("expected Found, got {other:?}"),
+        }
+        assert!(matches!(
+            table.match_route("/api/v1/hello", &http::Method::POST, None),
+            RouteMatch::MethodNotAllowed
+        ));
+    }
+
+    #[test]
+    fn host_and_priority_arbitration() {
+        let mut cfg = sample_config();
+        cfg.routes = vec![
+            Route {
+                id: "low".into(),
+                uri: "/api/*".into(),
+                methods: vec!["GET".into()],
+                hosts: vec!["api.example.com".into()],
+                upstream_id: "u1".into(),
+                plugins: vec![],
+                priority: 10,
+                timeout: None,
+            },
+            Route {
+                id: "high".into(),
+                uri: "/api/*".into(),
+                methods: vec!["GET".into()],
+                hosts: vec!["api.example.com".into()],
+                upstream_id: "u1".into(),
+                plugins: vec![],
+                priority: 100,
+                timeout: None,
+            },
+            Route {
+                id: "other".into(),
+                uri: "/api/*".into(),
+                methods: vec!["GET".into()],
+                hosts: vec!["other.example.com".into()],
+                upstream_id: "u1".into(),
+                plugins: vec![],
+                priority: 50,
+                timeout: None,
+            },
+        ];
+        let table = RoutingTable::build(&cfg).unwrap();
+        match table.match_route("/api/v1", &http::Method::GET, Some("api.example.com:443")) {
+            RouteMatch::Found(r) => assert_eq!(r.id, "high"),
+            other => panic!("expected high, got {other:?}"),
+        }
+        match table.match_route("/api/v1", &http::Method::GET, Some("Other.Example.Com")) {
+            RouteMatch::Found(r) => assert_eq!(r.id, "other"),
+            other => panic!("expected other, got {other:?}"),
+        }
+        assert!(matches!(
+            table.match_route("/api/v1", &http::Method::GET, Some("unknown.example.com")),
+            RouteMatch::NotFound
+        ));
     }
 
     #[test]

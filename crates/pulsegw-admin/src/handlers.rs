@@ -182,16 +182,38 @@ pub fn reload_from_disk(
             Json(serde_json::json!({"error": format!("load failed: {e}")})),
         )
     })?;
-    let new_table = RoutingTable::build(&cfg).map_err(|e| {
+
+    let current_listeners = state.listeners.load();
+    if cfg.listeners.as_slice() != current_listeners.as_slice() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "listeners changed on disk; process restart required (listener hot-reload is not supported)"
+            })),
+        ));
+    }
+    let current_admin = state.admin_config.load();
+    if cfg.admin.address != current_admin.address {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "admin.address changed on disk; process restart required"
+            })),
+        ));
+    }
+
+    let previous = state.load_table();
+    let new_table = RoutingTable::build_preserving(&cfg, Some(previous.as_ref())).map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": e.to_string()})),
         )
     })?;
+    drop(previous);
     let routes = cfg.routes.len();
     let upstreams = cfg.upstreams.len();
     let consumers = cfg.consumers.len();
-    state.listeners.store(std::sync::Arc::new(cfg.listeners));
+    // Token may rotate without rebind; listeners/admin.address require process restart.
     state.admin_config.store(std::sync::Arc::new(cfg.admin));
     state.store_consumers(cfg.consumers);
     state.store_table(new_table);
@@ -385,22 +407,26 @@ fn persist_full(
         consumers: consumers.clone(),
     };
 
-    let new_table = RoutingTable::build(&cfg).map_err(|e| {
+    let previous = state.load_table();
+    let new_table = RoutingTable::build_preserving(&cfg, Some(previous.as_ref())).map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": e.to_string()})),
         )
     })?;
+    drop(previous);
 
-    if let Some(path) = state.config_path.as_ref() {
-        if let Err(e) = save_to_file(path, &cfg) {
-            warn!(error = %e, path = %path.display(), "config persistence failed");
-            return Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({
-                    "error": format!("failed to persist config: {e}")
-                })),
-            ));
+    if state.persist_to_disk {
+        if let Some(path) = state.config_path.as_ref() {
+            if let Err(e) = save_to_file(path, &cfg) {
+                warn!(error = %e, path = %path.display(), "config persistence failed");
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({
+                        "error": format!("failed to persist config: {e}")
+                    })),
+                ));
+            }
         }
     }
 
