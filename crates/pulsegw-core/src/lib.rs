@@ -1,5 +1,6 @@
 //! PulseGW core domain types, routing table, and lock-free shared state.
 
+mod ai_usage;
 mod config;
 mod consumer;
 mod error;
@@ -9,6 +10,7 @@ mod state;
 mod tenant;
 mod upstream;
 
+pub use ai_usage::*;
 pub use config::*;
 pub use consumer::*;
 pub use error::*;

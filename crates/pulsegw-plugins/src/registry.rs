@@ -4,14 +4,14 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
-use pulsegw_core::{Consumer, PluginConfig, Tenant};
+use pulsegw_core::{AiUsageStore, Consumer, PluginConfig, Tenant};
 
 use crate::builtin::{
     AclFactory, AiProxyFactory, ApiKeyAuthFactory, CanaryFactory, CorsFactory, ExtPluginFactory,
-    FaultInjectionFactory, IpRestrictionFactory, JwtAuthFactory, KeyAuthFactory, LoggingFactory,
-    OidcAuthFactory, ProxyRewriteFactory, QuotaFactory, QuotaRuntime, RateLimitFactory,
-    RequestIdFactory, RequestValidationFactory, ResponseCacheFactory, RetryFactory,
-    WafBasicFactory,
+    FaultInjectionFactory, GuardrailsFactory, IpRestrictionFactory, JwtAuthFactory, KeyAuthFactory,
+    LoggingFactory, OidcAuthFactory, PromptRedactionFactory, ProxyRewriteFactory, QuotaFactory,
+    QuotaRuntime, RateLimitFactory, RequestIdFactory, RequestValidationFactory,
+    ResponseCacheFactory, RetryFactory, WafBasicFactory,
 };
 use crate::error::{PluginError, PluginResult};
 use crate::ext::{LuaPluginFactory, WasmPluginFactory};
@@ -38,16 +38,22 @@ impl PluginRegistry {
         Self::with_directories(
             Arc::new(ArcSwap::from_pointee(HashMap::new())),
             Arc::new(ArcSwap::from_pointee(Vec::new())),
+            Arc::new(AiUsageStore::default()),
         )
     }
 
     pub fn with_consumers(consumers: Arc<ArcSwap<HashMap<String, Consumer>>>) -> Self {
-        Self::with_directories(consumers, Arc::new(ArcSwap::from_pointee(Vec::new())))
+        Self::with_directories(
+            consumers,
+            Arc::new(ArcSwap::from_pointee(Vec::new())),
+            Arc::new(AiUsageStore::default()),
+        )
     }
 
     pub fn with_directories(
         consumers: Arc<ArcSwap<HashMap<String, Consumer>>>,
         tenants: Arc<ArcSwap<Vec<Tenant>>>,
+        usage: Arc<AiUsageStore>,
     ) -> Self {
         let mut reg = Self::default();
         reg.register(Arc::new(JwtAuthFactory));
@@ -59,7 +65,7 @@ impl PluginRegistry {
         reg.register(Arc::new(AclFactory));
         reg.register(Arc::new(RateLimitFactory));
         reg.register(Arc::new(QuotaFactory {
-            tenants,
+            tenants: Arc::clone(&tenants),
             runtime: Arc::new(QuotaRuntime::new()),
         }));
         reg.register(Arc::new(CorsFactory));
@@ -69,8 +75,13 @@ impl PluginRegistry {
         reg.register(Arc::new(IpRestrictionFactory));
         reg.register(Arc::new(RequestValidationFactory));
         reg.register(Arc::new(WafBasicFactory));
+        reg.register(Arc::new(PromptRedactionFactory));
+        reg.register(Arc::new(GuardrailsFactory));
         reg.register(Arc::new(RetryFactory));
-        reg.register(Arc::new(AiProxyFactory));
+        reg.register(Arc::new(AiProxyFactory {
+            tenants,
+            usage,
+        }));
         reg.register(Arc::new(CanaryFactory));
         reg.register(Arc::new(FaultInjectionFactory));
         reg.register(Arc::new(ResponseCacheFactory));

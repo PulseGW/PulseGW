@@ -32,6 +32,7 @@ async fn spawn_admin() -> SocketAddr {
             labels: Default::default(),
             members: vec![],
             quotas: TenantQuota::default(),
+            ai_policy: Default::default(),
         }],
         routes: vec![],
         upstreams: vec![],

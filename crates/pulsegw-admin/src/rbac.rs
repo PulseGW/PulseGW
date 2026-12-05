@@ -26,6 +26,9 @@ pub fn required_role(method: &Method, path: &str) -> AdminRole {
         Method::PUT if path.starts_with("/admin/tenants/") && path.ends_with("/quotas") => {
             AdminRole::Admin
         }
+        Method::PUT if path.starts_with("/admin/tenants/") && path.ends_with("/ai-policy") => {
+            AdminRole::Admin
+        }
         Method::POST
             if path.starts_with("/admin/changes/")
                 && (path.ends_with("/approve")

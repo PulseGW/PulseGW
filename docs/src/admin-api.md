@@ -50,6 +50,9 @@ Bearer token = YAML `admin.token` or `PULSEGW_ADMIN_TOKEN`, **or** (when configu
 | GET/POST | `/admin/tenants` | List / upsert workspaces |
 | GET/PUT/DELETE | `/admin/tenants/{id}` | Tenant CRUD |
 | GET/PUT | `/admin/tenants/{id}/quotas` | Soft quotas (PUT = admin) |
+| GET/PUT | `/admin/tenants/{id}/ai-policy` | AI model/budget policy (PUT = admin) |
+| GET | `/admin/usage/ai` | AI usage rollups + cache hit ratio |
+| GET | `/admin/usage/ai/export` | Same (`?format=csv`) |
 | GET/POST | `/admin/consumers` | List / upsert |
 | PUT/DELETE | `/admin/consumers/{username}` | Upsert / delete |
 | POST | `/admin/consumers/{username}/keys` | Generate hashed API key (plaintext once) |

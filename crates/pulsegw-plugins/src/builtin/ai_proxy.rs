@@ -1,4 +1,4 @@
-//! AI / LLM proxy helpers: model allowlist, prompt cache, token estimate + usage metering.
+//! AI / LLM proxy helpers: tenant policy, budgets, prompt cache, usage metering.
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -7,6 +7,7 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use bytes::Bytes;
 use governor::{
@@ -15,6 +16,9 @@ use governor::{
 use http::{header, HeaderValue, Request, Response, StatusCode};
 use http_body_util::BodyExt;
 use metrics::counter;
+use pulsegw_core::{
+    estimate_cost_cents, utc_day, AiUsageStore, Tenant, TenantAiPolicy,
+};
 use serde::Deserialize;
 
 use crate::context::ProxyContext;
@@ -25,7 +29,7 @@ use super::json_response;
 
 #[derive(Clone, Debug, Deserialize)]
 struct AiProxyConfig {
-    /// Allowed model names (OpenAI-compatible `model` JSON field). Empty = allow all.
+    /// Allowed model names (merged with tenant policy). Empty = allow all.
     #[serde(default)]
     allow_models: Vec<String>,
     /// Reject prompts larger than this many estimated tokens (chars/4).
@@ -109,6 +113,8 @@ pub struct AiProxyPlugin {
     cache_ttl: Option<Duration>,
     cache_max_entries: usize,
     cache: Option<Arc<Mutex<PromptCache>>>,
+    tenants: Arc<ArcSwap<Vec<Tenant>>>,
+    usage: Arc<AiUsageStore>,
 }
 
 fn estimate_tokens(text: &str) -> u32 {
@@ -146,6 +152,65 @@ fn record_cache(hit: bool) {
     .increment(1);
 }
 
+fn tenant_id(ctx: &ProxyContext) -> String {
+    ctx.route
+        .tenant
+        .clone()
+        .or_else(|| ctx.get_ext("consumer_tenant").map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn resolve_policy(tenants: &[Tenant], tenant_id: &str) -> TenantAiPolicy {
+    if tenant_id.is_empty() {
+        return TenantAiPolicy::default();
+    }
+    tenants
+        .iter()
+        .find(|t| t.id == tenant_id)
+        .map(|t| t.ai_policy.clone())
+        .unwrap_or_default()
+}
+
+fn provider_of(model: &str, body: &serde_json::Value) -> String {
+    if let Some(p) = body.get("provider").and_then(|v| v.as_str()) {
+        return p.to_string();
+    }
+    model
+        .split('/')
+        .next()
+        .filter(|s| *s != model)
+        .unwrap_or("default")
+        .to_string()
+}
+
+fn fire_budget_alert(url: &str, tenant: &str, dimension: &str, used: u64, limit: u64) {
+    let url = url.to_string();
+    let body = serde_json::json!({
+        "event": "ai.budget_exceeded",
+        "tenant": tenant,
+        "dimension": dimension,
+        "used": used,
+        "limit": limit,
+        "day": utc_day(),
+    });
+    tokio::spawn(async move {
+        let client = reqwest::Client::new();
+        let _ = client.post(&url).json(&body).send().await;
+    });
+}
+
+fn budget_exceeded(dimension: &str) -> PluginAction {
+    counter!(
+        "pulsegw_ai_budget_exceeded_total",
+        "dimension" => dimension.to_string()
+    )
+    .increment(1);
+    PluginAction::ShortCircuit(json_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        &format!(r#"{{"error":"ai budget exceeded","dimension":"{dimension}"}}"#),
+    ))
+}
+
 #[async_trait]
 impl Plugin for AiProxyPlugin {
     fn name(&self) -> &str {
@@ -173,6 +238,7 @@ impl Plugin for AiProxyPlugin {
             };
             if let Some(entry) = hit {
                 record_cache(true);
+                self.usage.record_cache(true);
                 let mut resp = Response::builder()
                     .status(entry.status)
                     .body(full_body(entry.body))
@@ -185,8 +251,9 @@ impl Plugin for AiProxyPlugin {
                 return Ok(PluginAction::ShortCircuit(resp));
             }
             record_cache(false);
+            self.usage.record_cache(false);
             ctx.set_ext("ai_cache_miss", "1");
-            let _ = ttl; // used when storing on response
+            let _ = ttl;
         }
 
         *req.body_mut() = full_body(bytes.clone());
@@ -202,24 +269,77 @@ impl Plugin for AiProxyPlugin {
             )));
         }
 
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-            if let Some(model) = v.get("model").and_then(|m| m.as_str()) {
-                if !self.allow_models.is_empty()
-                    && !self.allow_models.iter().any(|m| m == model)
-                {
-                    return Ok(PluginAction::ShortCircuit(json_response(
-                        StatusCode::FORBIDDEN,
-                        r#"{"error":"model not allowed"}"#,
-                    )));
+        let tid = tenant_id(ctx);
+        let policy = resolve_policy(&self.tenants.load(), &tid);
+        ctx.set_ext("ai_tenant", tid.clone());
+
+        let parsed = serde_json::from_str::<serde_json::Value>(&text).ok();
+        let mut model = parsed
+            .as_ref()
+            .and_then(|v| v.get("model").and_then(|m| m.as_str()))
+            .map(str::to_string);
+
+        if model.is_none() {
+            model = policy
+                .default_model
+                .clone()
+                .or_else(|| self.default_model.clone());
+        }
+
+        if let Some(ref m) = model {
+            let provider = parsed
+                .as_ref()
+                .map(|v| provider_of(m, v))
+                .unwrap_or_else(|| provider_of(m, &serde_json::Value::Null));
+
+            if !policy.provider_allowed(&provider) {
+                return Ok(PluginAction::ShortCircuit(json_response(
+                    StatusCode::FORBIDDEN,
+                    r#"{"error":"provider not allowed by tenant ai-policy"}"#,
+                )));
+            }
+            if !policy.model_allowed(m) {
+                return Ok(PluginAction::ShortCircuit(json_response(
+                    StatusCode::FORBIDDEN,
+                    r#"{"error":"model not allowed by tenant ai-policy"}"#,
+                )));
+            }
+            if !self.allow_models.is_empty() && !self.allow_models.iter().any(|x| x == m) {
+                return Ok(PluginAction::ShortCircuit(json_response(
+                    StatusCode::FORBIDDEN,
+                    r#"{"error":"model not allowed"}"#,
+                )));
+            }
+            ctx.set_ext("ai_model", m.clone());
+            ctx.set_ext("ai_provider", provider);
+        }
+
+        // Pre-check daily budgets using estimate (tokens_in only).
+        let day = utc_day();
+        let (used_tokens, used_cost) = self.usage.day_totals(&tid, &day);
+        let est_cost = estimate_cost_cents(
+            u64::from(prompt_tokens),
+            policy.cost_per_1k_micros(),
+        );
+        if let Some(limit) = policy.daily_token_budget {
+            if used_tokens.saturating_add(u64::from(prompt_tokens)) > limit {
+                if let Some(url) = policy.alert_webhook_url.as_deref() {
+                    fire_budget_alert(url, &tid, "tokens", used_tokens, limit);
                 }
-                ctx.set_ext("ai_model", model);
-            } else if let Some(default) = &self.default_model {
-                ctx.set_ext("ai_model", default.clone());
+                return Ok(budget_exceeded("tokens"));
+            }
+        }
+        if let Some(limit) = policy.daily_cost_budget_cents {
+            if used_cost.saturating_add(est_cost) > limit {
+                if let Some(url) = policy.alert_webhook_url.as_deref() {
+                    fire_budget_alert(url, &tid, "cost", used_cost, limit);
+                }
+                return Ok(budget_exceeded("cost"));
             }
         }
 
-        let model = ctx.get_ext("ai_model").unwrap_or("unknown").to_string();
-        record_prompt_tokens(&model, "estimate", u64::from(prompt_tokens));
+        let model_label = ctx.get_ext("ai_model").unwrap_or("unknown").to_string();
+        record_prompt_tokens(&model_label, "estimate", u64::from(prompt_tokens));
 
         if let Some(limiter) = &self.token_limiter {
             let key = ctx
@@ -243,6 +363,10 @@ impl Plugin for AiProxyPlugin {
             }
         }
         ctx.set_ext("ai_prompt_tokens", prompt_tokens.to_string());
+        ctx.set_ext(
+            "ai_cost_per_1k_micros",
+            policy.cost_per_1k_micros().to_string(),
+        );
         Ok(PluginAction::Continue)
     }
 
@@ -253,7 +377,6 @@ impl Plugin for AiProxyPlugin {
     ) -> PluginResult<()> {
         let model = ctx.get_ext("ai_model").unwrap_or("unknown").to_string();
 
-        // Parse OpenAI-style usage when present; also fill prompt cache on miss.
         let should_buffer = ctx.get_ext("ai_cache_miss").is_some()
             || res
                 .headers()
@@ -262,6 +385,24 @@ impl Plugin for AiProxyPlugin {
                 .is_some_and(|ct| ct.contains("json"));
 
         if !should_buffer {
+            // Still record estimate-only usage.
+            let tokens_in = ctx
+                .get_ext("ai_prompt_tokens")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let micros = ctx
+                .get_ext("ai_cost_per_1k_micros")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(2_000);
+            let cost = estimate_cost_cents(tokens_in, micros);
+            self.usage.record(
+                ctx.get_ext("ai_tenant").unwrap_or(""),
+                ctx.get_ext("consumer").unwrap_or("anonymous"),
+                &model,
+                tokens_in,
+                0,
+                cost,
+            );
             return Ok(());
         }
 
@@ -274,16 +415,38 @@ impl Plugin for AiProxyPlugin {
             }
         };
 
+        let mut tokens_in = ctx
+            .get_ext("ai_prompt_tokens")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0u64);
+        let mut tokens_out = 0u64;
+
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&collected) {
             if let Some(usage) = v.get("usage") {
                 if let Some(n) = usage.get("prompt_tokens").and_then(|x| x.as_u64()) {
+                    tokens_in = n;
                     record_prompt_tokens(&model, "usage", n);
                 }
                 if let Some(n) = usage.get("completion_tokens").and_then(|x| x.as_u64()) {
+                    tokens_out = n;
                     record_completion_tokens(&model, n);
                 }
             }
         }
+
+        let micros = ctx
+            .get_ext("ai_cost_per_1k_micros")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(2_000);
+        let cost = estimate_cost_cents(tokens_in.saturating_add(tokens_out), micros);
+        self.usage.record(
+            ctx.get_ext("ai_tenant").unwrap_or(""),
+            ctx.get_ext("consumer").unwrap_or("anonymous"),
+            &model,
+            tokens_in,
+            tokens_out,
+            cost,
+        );
 
         if let (Some(ttl), Some(cache), Some(key_s)) =
             (self.cache_ttl, &self.cache, ctx.get_ext("ai_cache_key"))
@@ -311,7 +474,10 @@ impl Plugin for AiProxyPlugin {
     }
 }
 
-pub struct AiProxyFactory;
+pub struct AiProxyFactory {
+    pub tenants: Arc<ArcSwap<Vec<Tenant>>>,
+    pub usage: Arc<AiUsageStore>,
+}
 
 impl PluginFactory for AiProxyFactory {
     fn name(&self) -> &'static str {
@@ -363,6 +529,8 @@ impl PluginFactory for AiProxyFactory {
             cache_ttl,
             cache_max_entries: cfg.cache_max_entries.max(1),
             cache,
+            tenants: Arc::clone(&self.tenants),
+            usage: Arc::clone(&self.usage),
         }))
     }
 }

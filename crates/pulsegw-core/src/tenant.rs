@@ -45,6 +45,76 @@ impl TenantQuota {
     }
 }
 
+/// AI FinOps / governance policy attached to a tenant.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TenantAiPolicy {
+    /// Empty = allow all (unless denied).
+    #[serde(default)]
+    pub allow_models: Vec<String>,
+    #[serde(default)]
+    pub deny_models: Vec<String>,
+    /// Provider id from JSON `provider` or model prefix before `/`.
+    #[serde(default)]
+    pub allow_providers: Vec<String>,
+    #[serde(default)]
+    pub deny_providers: Vec<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub daily_token_budget: Option<u64>,
+    /// Soft daily spend cap in USD cents.
+    #[serde(default)]
+    pub daily_cost_budget_cents: Option<u64>,
+    /// USD micros per 1k tokens for cost estimation (default 2000 = $0.002 / 1k).
+    #[serde(default)]
+    pub cost_per_1k_tokens_micros: Option<u64>,
+    #[serde(default)]
+    pub redact_patterns: Vec<String>,
+    /// Optional webhook fired when budget is exceeded.
+    #[serde(default)]
+    pub alert_webhook_url: Option<String>,
+}
+
+impl TenantAiPolicy {
+    pub fn is_empty(&self) -> bool {
+        self.allow_models.is_empty()
+            && self.deny_models.is_empty()
+            && self.allow_providers.is_empty()
+            && self.deny_providers.is_empty()
+            && self.default_model.is_none()
+            && self.daily_token_budget.is_none()
+            && self.daily_cost_budget_cents.is_none()
+            && self.redact_patterns.is_empty()
+            && self.alert_webhook_url.is_none()
+    }
+
+    pub fn model_allowed(&self, model: &str) -> bool {
+        if self.deny_models.iter().any(|m| m == model || m == "*") {
+            return false;
+        }
+        if self.allow_models.is_empty() {
+            return true;
+        }
+        self.allow_models.iter().any(|m| m == model || m == "*")
+    }
+
+    pub fn provider_allowed(&self, provider: &str) -> bool {
+        if self.deny_providers.iter().any(|p| p == provider || p == "*") {
+            return false;
+        }
+        if self.allow_providers.is_empty() {
+            return true;
+        }
+        self.allow_providers
+            .iter()
+            .any(|p| p == provider || p == "*")
+    }
+
+    pub fn cost_per_1k_micros(&self) -> u64 {
+        self.cost_per_1k_tokens_micros.unwrap_or(2_000)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Tenant {
     pub id: TenantId,
@@ -56,6 +126,8 @@ pub struct Tenant {
     pub members: Vec<TenantMember>,
     #[serde(default)]
     pub quotas: TenantQuota,
+    #[serde(default)]
+    pub ai_policy: TenantAiPolicy,
 }
 
 impl Tenant {

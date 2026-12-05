@@ -386,6 +386,8 @@ pub struct AppState {
     pub consumers: Arc<ArcSwap<HashMap<String, Consumer>>>,
     /// Control-plane workspaces (Admin multi-tenancy).
     pub tenants: Arc<ArcSwap<Vec<crate::tenant::Tenant>>>,
+    /// AI FinOps daily usage rollups (shared with `ai-proxy`).
+    pub ai_usage: Arc<crate::ai_usage::AiUsageStore>,
 }
 
 impl AppState {
@@ -408,10 +410,11 @@ impl AppState {
                 token,
                 oidc: None,
                 rbac: None,
-            gitops: None,
+                gitops: None,
             })),
             consumers: Arc::new(ArcSwap::from_pointee(HashMap::new())),
             tenants: Arc::new(ArcSwap::from_pointee(Vec::new())),
+            ai_usage: Arc::new(crate::ai_usage::AiUsageStore::default()),
         }
     }
 
@@ -430,6 +433,7 @@ impl AppState {
             admin_config: Arc::new(ArcSwap::from_pointee(config.admin.clone())),
             consumers: Arc::new(ArcSwap::from_pointee(consumer_key_index(&config.consumers))),
             tenants: Arc::new(ArcSwap::from_pointee(config.tenants.clone())),
+            ai_usage: Arc::new(crate::ai_usage::AiUsageStore::default()),
         }
     }
 

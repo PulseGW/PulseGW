@@ -36,9 +36,10 @@ use crate::store::VersionedConfigStore;
 use crate::surface::AdminSurface;
 use crate::consumers_api::{create_consumer_key, revoke_consumer_key, rotate_consumer_key};
 use crate::tenants_api::{
-    delete_tenant, get_tenant, get_tenant_quotas, list_tenants, put_tenant_members,
-    put_tenant_quotas, upsert_tenant,
+    delete_tenant, get_tenant, get_tenant_ai_policy, get_tenant_quotas, list_tenants,
+    put_tenant_ai_policy, put_tenant_members, put_tenant_quotas, upsert_tenant,
 };
+use crate::usage_api::list_ai_usage;
 use pulsegw_config::SecretRegistry;
 
 #[derive(Clone)]
@@ -155,6 +156,12 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
                 "/admin/tenants/{id}/quotas",
                 get(get_tenant_quotas).put(put_tenant_quotas),
             )
+            .route(
+                "/admin/tenants/{id}/ai-policy",
+                get(get_tenant_ai_policy).put(put_tenant_ai_policy),
+            )
+            .route("/admin/usage/ai", get(list_ai_usage))
+            .route("/admin/usage/ai/export", get(list_ai_usage))
             .route("/admin/changes", get(list_changes).post(create_change))
             .route("/admin/changes/{id}", get(get_change))
             .route(
@@ -239,6 +246,12 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
                 "/admin/tenants/{id}/quotas",
                 get(get_tenant_quotas),
             )
+            .route(
+                "/admin/tenants/{id}/ai-policy",
+                get(get_tenant_ai_policy),
+            )
+            .route("/admin/usage/ai", get(list_ai_usage))
+            .route("/admin/usage/ai/export", get(list_ai_usage))
             .route("/admin/changes", get(list_changes))
             .route("/admin/changes/{id}", get(get_change))
             .route("/admin/routes", get(list_routes))

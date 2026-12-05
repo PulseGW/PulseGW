@@ -48,6 +48,7 @@ impl ProxyServer {
         let plugins = PluginRegistry::with_directories(
             Arc::clone(&state.consumers),
             Arc::clone(&state.tenants),
+            Arc::clone(&state.ai_usage),
         );
         let connect_timeout = Duration::from_millis(5_000);
         Self {

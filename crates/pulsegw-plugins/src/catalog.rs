@@ -519,6 +519,63 @@ pub fn builtin_plugin_catalog() -> Vec<PluginSchema> {
             }),
         },
         PluginSchema {
+            name: "prompt-redaction".into(),
+            description: "Redact PII (email/iban/phone/ssn) from request bodies".into(),
+            fields: vec![
+                field(
+                    "patterns",
+                    FieldType::StringList,
+                    "Patterns",
+                    false,
+                    Some(json!(["email", "iban"])),
+                ),
+                field(
+                    "replacement",
+                    FieldType::String,
+                    "Replacement",
+                    false,
+                    Some(json!("[REDACTED]")),
+                ),
+            ],
+            default_config: json!({ "patterns": ["email", "iban"], "replacement": "[REDACTED]" }),
+        },
+        PluginSchema {
+            name: "guardrails".into(),
+            description: "Jailbreak / toxicity phrase gate (stub)".into(),
+            fields: vec![
+                field(
+                    "block_jailbreak",
+                    FieldType::Boolean,
+                    "Block jailbreak",
+                    false,
+                    Some(json!(true)),
+                ),
+                field(
+                    "block_toxicity",
+                    FieldType::Boolean,
+                    "Block toxicity",
+                    false,
+                    Some(json!(false)),
+                ),
+                field(
+                    "deny_phrases",
+                    FieldType::StringList,
+                    "Deny phrases",
+                    false,
+                    None,
+                ),
+                field_opts(
+                    "mode",
+                    FieldType::String,
+                    "Mode",
+                    false,
+                    Some(json!("block")),
+                    &["block", "detect"],
+                ),
+            ],
+            default_config: json!({ "block_jailbreak": true, "mode": "block" }),
+        },
+        PluginSchema {
             name: "canary".into(),
             description: "Weighted canary upstream split".into(),
             fields: vec![

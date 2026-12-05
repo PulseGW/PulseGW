@@ -19,6 +19,7 @@
 - [Quotas & consumer keys](./quotas.md)
 - [GitOps changes](./gitops.md)
 - [WAF & validation](./waf.md)
+- [AI FinOps](./ai-finops.md)
 - [Service discovery](./discovery.md)
 - [Operations](./operations.md)
 

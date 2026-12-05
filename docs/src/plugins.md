@@ -12,6 +12,9 @@ Attach plugins on routes (`plugins: [{ name, enabled, config }]`). Chains are bu
 | `quota` | Soft QPS / concurrent / monthly / AI-token caps (`key_by: tenant\|consumer\|route`); uses tenant `quotas` when `key_by: tenant` |
 | `request-validation` | Methods, required headers, content-types, `max_body_bytes`, lite JSON Schema; `mode: block\|detect` |
 | `waf-basic` | URI/header size, path traversal, SQLi/XSS signatures; `mode: block\|detect`; metric `pulsegw_waf_blocked_total` |
+| `ai-proxy` | Model allowlist, tenant AI policy/budgets, prompt cache, token metering |
+| `prompt-redaction` | Redact email/iban/phone/ssn (or literals) from request bodies |
+| `guardrails` | Jailbreak / toxicity phrase stub (`mode: block\|detect`) |
 | `api-key-auth` | Static API keys |
 | `key-auth` | Consumer directory keys |
 | `acl` | Consumer allow/deny |

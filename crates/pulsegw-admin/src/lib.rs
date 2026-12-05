@@ -15,6 +15,7 @@ mod store;
 mod surface;
 mod tenancy;
 mod tenants_api;
+mod usage_api;
 
 pub use handlers::{reload_from_disk, ReloadResponse};
 pub use principal::{AdminAuthKind, AdminPrincipal};
