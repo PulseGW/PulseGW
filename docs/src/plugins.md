@@ -16,5 +16,8 @@ Built-ins (attach on routes):
 | `ip-restriction` | IP allow/deny |
 | `retry` | Upstream retries |
 | `ai-proxy` | LLM model allowlist + token estimate limits |
+| `canary` | Weighted traffic split to another upstream (`weight` %, optional `hash_header`) |
+| `fault-injection` | Artificial delay / abort for chaos testing |
+| `response-cache` | In-memory GET/HEAD response cache (`X-Cache: HIT\|MISS`) |
 | `wasm` | wasmtime guest module |
 | `lua` | Stub (501) |

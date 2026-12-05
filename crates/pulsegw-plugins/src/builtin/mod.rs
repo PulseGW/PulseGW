@@ -1,7 +1,9 @@
 mod acl;
 mod ai_proxy;
 mod api_key;
+mod canary;
 mod cors;
+mod fault_injection;
 mod ip_restriction;
 mod jwt;
 mod key_auth;
@@ -9,12 +11,15 @@ mod logging;
 mod proxy_rewrite;
 mod rate_limit;
 mod request_id;
+mod response_cache;
 mod retry;
 
 pub use acl::*;
 pub use ai_proxy::*;
 pub use api_key::*;
+pub use canary::*;
 pub use cors::*;
+pub use fault_injection::*;
 pub use ip_restriction::*;
 pub use jwt::*;
 pub use key_auth::*;
@@ -22,6 +27,7 @@ pub use logging::*;
 pub use proxy_rewrite::*;
 pub use rate_limit::*;
 pub use request_id::*;
+pub use response_cache::*;
 pub use retry::*;
 
 use http::{header, Response, StatusCode};

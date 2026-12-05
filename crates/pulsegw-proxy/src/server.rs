@@ -10,7 +10,9 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
 use pulsegw_core::{AppState, ListenerConfig, PeerPickHint};
-use pulsegw_metrics::{record_request, record_upstream_error, record_upstream_latency};
+use pulsegw_metrics::{
+    record_circuit_open, record_request, record_upstream_error, record_upstream_latency,
+};
 use pulsegw_plugins::{
     full_body, run_request_plugins, run_response_plugins, BoxBody, BoxError, PluginRegistry,
     ProxyContext,
@@ -182,9 +184,6 @@ impl ProxyServer {
         let Some(route) = table.match_route(&path, &method) else {
             return error_response(StatusCode::NOT_FOUND, "route not found");
         };
-        let Some(upstream) = table.upstreams.get(&route.upstream_id).cloned() else {
-            return error_response(StatusCode::BAD_GATEWAY, "upstream missing");
-        };
 
         let plugin_chain = match self.plugins.create_chain(&route.plugins) {
             Ok(c) => c,
@@ -220,6 +219,10 @@ impl ProxyServer {
                     return error_response(StatusCode::INTERNAL_SERVER_ERROR, "plugin error");
                 }
             }
+
+            let Some(upstream) = resolve_upstream(&table, &route, &ctx) else {
+                return error_response(StatusCode::BAD_GATEWAY, "upstream missing");
+            };
 
             let hint = build_pick_hint_from_parts(&upstream, &parts.headers, &ctx, remote);
             let peer = match upstream.pick_peer_with_hint(&hint) {
@@ -277,7 +280,9 @@ impl ProxyServer {
                             .map(|h| h.unhealthy_threshold)
                             .unwrap_or(3),
                     );
-                    peer.circuit_on_failure(upstream.circuit_breaker.as_ref());
+                    if peer.circuit_on_failure(upstream.circuit_breaker.as_ref()) {
+                        record_circuit_open(&upstream.id);
+                    }
                     peer.release();
                     record_upstream_error(&upstream.id);
                     warn!(error = %e, "upgrade forward failed");
@@ -307,6 +312,10 @@ impl ProxyServer {
                 return error_response(StatusCode::INTERNAL_SERVER_ERROR, "plugin error");
             }
         }
+
+        let Some(upstream) = resolve_upstream(&table, &route, &ctx) else {
+            return error_response(StatusCode::BAD_GATEWAY, "upstream missing");
+        };
 
         let retry_times = ctx
             .get_ext("retry_times")
@@ -375,7 +384,9 @@ impl ProxyServer {
                     let retryable = retry_statuses.contains(&status.as_u16());
                     if status.is_server_error() {
                         peer.mark_failure(unhealthy);
-                        peer.circuit_on_failure(upstream.circuit_breaker.as_ref());
+                        if peer.circuit_on_failure(upstream.circuit_breaker.as_ref()) {
+                            record_circuit_open(&upstream.id);
+                        }
                         record_upstream_error(&upstream.id);
                     } else {
                         peer.mark_success(unhealthy, healthy);
@@ -394,7 +405,9 @@ impl ProxyServer {
                 }
                 Err(e) => {
                     peer.mark_failure(unhealthy);
-                    peer.circuit_on_failure(upstream.circuit_breaker.as_ref());
+                    if peer.circuit_on_failure(upstream.circuit_breaker.as_ref()) {
+                        record_circuit_open(&upstream.id);
+                    }
                     record_upstream_error(&upstream.id);
                     peer.release();
                     last_error = Some(e);
@@ -444,6 +457,24 @@ impl ProxyServer {
         );
         response
     }
+}
+
+fn resolve_upstream(
+    table: &pulsegw_core::RoutingTable,
+    route: &pulsegw_core::Route,
+    ctx: &ProxyContext,
+) -> Option<Arc<pulsegw_core::UpstreamRuntime>> {
+    if let Some(override_id) = ctx.get_ext("upstream_override") {
+        if let Some(up) = table.upstreams.get(override_id) {
+            return Some(Arc::clone(up));
+        }
+        warn!(
+            override_id,
+            route = %route.id,
+            "canary upstream_override missing; falling back to route upstream"
+        );
+    }
+    table.upstreams.get(&route.upstream_id).cloned()
 }
 
 fn build_pick_hint_from_parts(

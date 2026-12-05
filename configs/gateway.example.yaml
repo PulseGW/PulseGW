@@ -46,6 +46,14 @@ upstreams:
         port: 9002
         weight: 1
 
+  - id: canary-echo
+    scheme: http
+    lb: round_robin
+    nodes:
+      - host: 127.0.0.1
+        port: 9003
+        weight: 1
+
 routes:
   - id: echo-route
     uri: /echo/*
@@ -89,3 +97,26 @@ routes:
         enabled: false
         config:
           secret: "change-me-in-production"
+
+  - id: canary-demo
+    uri: /canary/*
+    methods: [GET]
+    upstream_id: echo
+    priority: 15
+    plugins:
+      - name: canary
+        enabled: true
+        config:
+          upstream_id: canary-echo
+          weight: 10
+          hash_header: X-User-Id
+      - name: response-cache
+        enabled: true
+        config:
+          ttl_seconds: 30
+      - name: fault-injection
+        enabled: false
+        config:
+          delay_ms: 50
+          abort_http_status: 503
+          abort_percentage: 5

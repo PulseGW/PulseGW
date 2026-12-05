@@ -5,9 +5,9 @@ use arc_swap::ArcSwap;
 use pulsegw_core::{Consumer, PluginConfig};
 
 use crate::builtin::{
-    AclFactory, AiProxyFactory, ApiKeyAuthFactory, CorsFactory, IpRestrictionFactory,
-    JwtAuthFactory, KeyAuthFactory, LoggingFactory, ProxyRewriteFactory, RateLimitFactory,
-    RequestIdFactory, RetryFactory,
+    AclFactory, AiProxyFactory, ApiKeyAuthFactory, CanaryFactory, CorsFactory,
+    FaultInjectionFactory, IpRestrictionFactory, JwtAuthFactory, KeyAuthFactory, LoggingFactory,
+    ProxyRewriteFactory, RateLimitFactory, RequestIdFactory, ResponseCacheFactory, RetryFactory,
 };
 use crate::error::{PluginError, PluginResult};
 use crate::ext::{LuaPluginFactory, WasmPluginFactory};
@@ -40,6 +40,9 @@ impl PluginRegistry {
         reg.register(Arc::new(IpRestrictionFactory));
         reg.register(Arc::new(RetryFactory));
         reg.register(Arc::new(AiProxyFactory));
+        reg.register(Arc::new(CanaryFactory));
+        reg.register(Arc::new(FaultInjectionFactory));
+        reg.register(Arc::new(ResponseCacheFactory));
         // Phase 5 stubs (return 501 at runtime until runtimes are enabled).
         reg.register(Arc::new(WasmPluginFactory));
         reg.register(Arc::new(LuaPluginFactory));

@@ -156,9 +156,10 @@ impl PeerState {
         }
     }
 
-    pub fn circuit_on_failure(&self, cfg: Option<&CircuitBreakerConfig>) {
+    /// Record a failure. Returns `true` when the circuit transitions to Open.
+    pub fn circuit_on_failure(&self, cfg: Option<&CircuitBreakerConfig>) -> bool {
         let Some(cfg) = cfg else {
-            return;
+            return false;
         };
         let state = CircuitState::from_u8(self.circuit_state.load(Ordering::Acquire));
         match state {
@@ -169,7 +170,9 @@ impl PeerState {
                         .store(CircuitState::Open as u8, Ordering::Release);
                     self.circuit_opened_at_ms
                         .store(Self::now_ms(), Ordering::Release);
+                    return true;
                 }
+                false
             }
             CircuitState::HalfOpen => {
                 self.circuit_state
@@ -177,8 +180,9 @@ impl PeerState {
                 self.circuit_opened_at_ms
                     .store(Self::now_ms(), Ordering::Release);
                 self.circuit_successes.store(0, Ordering::Release);
+                true
             }
-            CircuitState::Open => {}
+            CircuitState::Open => false,
         }
     }
 

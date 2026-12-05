@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use http::{Request, StatusCode};
 use pulsegw_core::{AppState, PeerState, UpstreamRuntime};
+use pulsegw_metrics::record_circuit_open;
 use pulsegw_plugins::full_body;
 use tracing::{debug, warn};
 
@@ -83,7 +84,9 @@ async fn probe_peer(
                 debug!(peer = %peer.node.authority(), "health check ok");
             } else {
                 peer.mark_failure(unhealthy);
-                peer.circuit_on_failure(upstream.circuit_breaker.as_ref());
+                if peer.circuit_on_failure(upstream.circuit_breaker.as_ref()) {
+                    record_circuit_open(&upstream.id);
+                }
                 warn!(
                     peer = %peer.node.authority(),
                     status = %resp.status(),
@@ -93,12 +96,16 @@ async fn probe_peer(
         }
         Ok(Err(e)) => {
             peer.mark_failure(unhealthy);
-            peer.circuit_on_failure(upstream.circuit_breaker.as_ref());
+            if peer.circuit_on_failure(upstream.circuit_breaker.as_ref()) {
+                record_circuit_open(&upstream.id);
+            }
             warn!(peer = %peer.node.authority(), error = %e, "health check error");
         }
         Err(_) => {
             peer.mark_failure(unhealthy);
-            peer.circuit_on_failure(upstream.circuit_breaker.as_ref());
+            if peer.circuit_on_failure(upstream.circuit_breaker.as_ref()) {
+                record_circuit_open(&upstream.id);
+            }
             warn!(peer = %peer.node.authority(), "health check timeout");
         }
     }
