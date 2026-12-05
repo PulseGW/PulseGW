@@ -41,6 +41,7 @@ async fn spawn_admin(require_approval: bool) -> SocketAddr {
             saml: None,
             scim: None,
             license: None,
+            persist: None,
         },
         tenants: vec![],
         routes: vec![],

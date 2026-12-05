@@ -46,8 +46,10 @@ async fn spawn_admin() -> SocketAddr {
             scim: Some(AdminScimConfig {
                 token: "scim-secret".into(),
                 base_path: "/scim/v2".into(),
+                persist_path: None,
             }),
             license: None,
+            persist: None,
         },
         tenants: vec![],
         routes: vec![],

@@ -55,7 +55,7 @@ pub async fn get_config_status(State(state): State<AdminAppState>) -> Json<Confi
         routes: cfg.routes.len(),
         upstreams: cfg.upstreams.len(),
         consumers: cfg.consumers.len(),
-        backend: "memory",
+        backend: state.store.backend_name(),
     })
 }
 

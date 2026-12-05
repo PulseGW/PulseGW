@@ -415,6 +415,7 @@ impl AppState {
             saml: None,
             scim: None,
             license: None,
+            persist: None,
             })),
             consumers: Arc::new(ArcSwap::from_pointee(HashMap::new())),
             tenants: Arc::new(ArcSwap::from_pointee(Vec::new())),

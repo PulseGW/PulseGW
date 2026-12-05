@@ -32,16 +32,22 @@ Track advisories in GitHub Security / Dependabot. Air-gapped customers receive a
 
 ## Signed releases
 
-Recommended release flow:
+CI workflow `.github/workflows/release-sign.yml` runs on `v*` tags:
 
-1. `cargo publish` / container build from tagged commit.
-2. Generate SBOM + attach to GitHub Release.
-3. Sign container image with [cosign](https://docs.sigstore.dev/cosign/overview/) keyless or key-based.
-4. Publish checksums (`sha256sum`) for air-gap tarballs.
+1. Builds `pulsegw` release binary.
+2. Writes `sha256` checksums.
+3. **Cosign keyless** (`sign-blob`) via GitHub OIDC → `.cosign.bundle`.
+4. Uploads binary + checksum + bundle to the GitHub Release.
 
-Verify example:
+Verify a release blob:
 
 ```bash
-cosign verify ghcr.io/keremzytn/pulsegw:0.1.0
-sha256sum -c pulsegw-0.1.0.sha256
+cosign verify-blob \
+  --bundle pulsegw-linux-amd64.cosign.bundle \
+  --certificate-identity-regexp 'https://github.com/.*/\.github/workflows/release-sign\.yml@.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  pulsegw-linux-amd64
+sha256sum -c pulsegw-linux-amd64.sha256
 ```
+
+Container images (optional): `cosign sign` / `cosign verify` against `ghcr.io/...` with the same keyless identity.

@@ -534,7 +534,8 @@ E?
 - **E11:** SAML ACS + session JWT, SCIM Users/Groups (in-memory) — tamam.
 - **E12:** SBOM workflow + compliance docs — tamam.
 - **E13:** License gate + air-gap/LTS docs — tamam.
-- **Sonraki (opsiyonel):** Postgres config backend, full SAML XML-DSig, SCIM persistence, cosign release automation.
+- **Follow-ups done:** file/Postgres config persist, SAML XML-DSig (RSA-SHA256), SCIM JSON persist, cosign release-sign workflow.
+- **Sonraki (opsiyonel):** etcd backend, exclusive-C14N hardening, SCIM→Postgres, image cosign in container publish.
 
 ---
 

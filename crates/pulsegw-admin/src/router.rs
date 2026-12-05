@@ -62,7 +62,6 @@ pub struct AdminApp {
 
 impl AdminApp {
     pub fn new(state: AppState, metrics: Option<Arc<PrometheusHandle>>) -> Self {
-        let store = Arc::new(VersionedConfigStore::default());
         let secrets = Arc::new(SecretRegistry::default());
         let boot = state.current_gateway_config();
         // Resolve boot secrets into runtime when possible (env/file refs in YAML).
@@ -78,7 +77,27 @@ impl AdminApp {
                 .admin_config
                 .store(std::sync::Arc::new(resolved.admin));
         }
-        store.seed(&boot, "bootstrap", Some("process start"));
+        let admin_cfg = state.admin_config.load();
+        let store = Arc::new(VersionedConfigStore::with_persist(
+            256,
+            admin_cfg.persist.as_ref(),
+        ));
+        // Prefer last durable snapshot payload when history was restored.
+        if let Some(entry) = store.get(store.current_version()) {
+            let cfg = &entry.payload;
+            let _ = state.store_consumers(cfg.consumers.clone());
+            if let Ok(table) = pulsegw_core::RoutingTable::build_preserving(
+                cfg,
+                Some(state.load_table().as_ref()),
+            ) {
+                state.store_table(table);
+            }
+            state
+                .admin_config
+                .store(std::sync::Arc::new(cfg.admin.clone()));
+        } else {
+            store.seed(&boot, "bootstrap", Some("process start"));
+        }
         let admin_cfg = state.admin_config.load();
         if let Some(lic) = admin_cfg.license.as_ref() {
             if let Err(e) = crate::license::check_license(&lic.path, lic.enforce) {
@@ -86,6 +105,10 @@ impl AdminApp {
                 // Soft-fail at AdminApp construction; binary main can exit hard.
             }
         }
+        let scim_path = admin_cfg
+            .scim
+            .as_ref()
+            .and_then(|s| s.persist_path.clone());
         let advertise = format!("http://{}", admin_cfg.address);
         let ha = match admin_cfg.ha.as_ref() {
             Some(cfg) => LeaderElector::spawn(cfg, advertise),
@@ -99,7 +122,7 @@ impl AdminApp {
             secrets,
             changes: Arc::new(ChangeStore::default()),
             ha,
-            scim: Arc::new(Mutex::new(ScimDirectory::default())),
+            scim: Arc::new(Mutex::new(ScimDirectory::with_persist_path(scim_path))),
         }
     }
 }

@@ -65,6 +65,9 @@ mlua = { version = "0.10", default-features = false, features = ["lua54", "vendo
 redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 sha2 = "0.10"
+rsa = { version = "0.9", default-features = false, features = ["std", "pem", "sha2"] }
+x509-parser = "0.16"
+postgres = { version = "0.19", features = ["with-serde_json-1"] }
 
 [profile.release]
 lto = true

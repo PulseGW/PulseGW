@@ -33,6 +33,7 @@ fn sample_config(admin_port: u16, rbac: Option<AdminRbacConfig>) -> GatewayConfi
             saml: None,
             scim: None,
             license: None,
+            persist: None,
         },
         tenants: vec![],
         routes: vec![Route {

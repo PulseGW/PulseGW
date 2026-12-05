@@ -201,6 +201,9 @@ pub struct AdminConfig {
     /// Optional commercial license file gate.
     #[serde(default)]
     pub license: Option<AdminLicenseConfig>,
+    /// Durable config-version backend (file / postgres). Default: memory-only.
+    #[serde(default)]
+    pub persist: Option<AdminPersistConfig>,
 }
 
 impl Default for AdminConfig {
@@ -215,8 +218,27 @@ impl Default for AdminConfig {
             saml: None,
             scim: None,
             license: None,
+            persist: None,
         }
     }
+}
+
+/// Durable storage for versioned Admin config snapshots (and optional SCIM).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdminPersistConfig {
+    /// `memory` (default) | `file` | `postgres`
+    #[serde(default = "default_persist_backend")]
+    pub backend: String,
+    /// JSON history file for `file` backend (also used as local cache).
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Postgres URL, e.g. `postgres://user:pass@host/db` (`sslmode` supported by driver).
+    #[serde(default)]
+    pub postgres_url: Option<String>,
+}
+
+fn default_persist_backend() -> String {
+    "memory".into()
 }
 
 /// SAML 2.0 service-provider settings for Admin SSO.
@@ -259,6 +281,9 @@ pub struct AdminScimConfig {
     /// Base path (default `/scim/v2`).
     #[serde(default = "default_scim_base")]
     pub base_path: String,
+    /// Optional JSON file to persist Users/Groups across restarts.
+    #[serde(default)]
+    pub persist_path: Option<String>,
 }
 
 fn default_scim_base() -> String {

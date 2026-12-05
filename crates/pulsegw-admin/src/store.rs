@@ -1,6 +1,4 @@
-//! Versioned gateway config store (in-memory backend for E3).
-//!
-//! Postgres/etcd adapters plug in later behind the same API surface.
+//! Versioned gateway config store (memory + optional file/Postgres persist).
 
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
@@ -12,8 +10,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use pulsegw_core::GatewayConfig;
+use pulsegw_core::{AdminPersistConfig, GatewayConfig};
 use serde::Serialize;
+use tracing::warn;
+
+use crate::store_persist::{boot_load, PersistKind, PersistSink};
 
 const DEFAULT_CAPACITY: usize = 256;
 
@@ -41,6 +42,7 @@ pub struct VersionedConfigStore {
     versions: Mutex<VecDeque<ConfigVersion>>,
     current: AtomicU64,
     capacity: usize,
+    persist: PersistSink,
 }
 
 impl Default for VersionedConfigStore {
@@ -55,7 +57,35 @@ impl VersionedConfigStore {
             versions: Mutex::new(VecDeque::new()),
             current: AtomicU64::new(0),
             capacity: capacity.max(1),
+            persist: PersistSink::from_config(None),
         }
+    }
+
+    pub fn with_persist(capacity: usize, cfg: Option<&AdminPersistConfig>) -> Self {
+        let persist = PersistSink::from_config(cfg);
+        let loaded = boot_load(&persist);
+        let current = loaded.last().map(|v| v.meta.version).unwrap_or(0);
+        let mut deque = VecDeque::new();
+        for v in loaded {
+            deque.push_back(v);
+        }
+        while deque.len() > capacity.max(1) {
+            deque.pop_front();
+        }
+        Self {
+            versions: Mutex::new(deque),
+            current: AtomicU64::new(current),
+            capacity: capacity.max(1),
+            persist,
+        }
+    }
+
+    pub fn backend_name(&self) -> &'static str {
+        self.persist.kind().as_str()
+    }
+
+    pub fn persist_kind(&self) -> PersistKind {
+        self.persist.kind()
     }
 
     pub fn current_version(&self) -> u64 {
@@ -88,6 +118,9 @@ impl VersionedConfigStore {
             meta: meta.clone(),
             payload: cfg.clone(),
         };
+        if let Err(e) = self.persist.append(&entry) {
+            warn!(error = %e, version, "config persist append failed");
+        }
         if let Ok(mut guard) = self.versions.lock() {
             if guard.len() >= self.capacity {
                 guard.pop_front();
@@ -152,6 +185,11 @@ impl VersionedConfigStore {
             guard.pop_front();
         }
         self.current.store(last, Ordering::Relaxed);
+        let snapshot: Vec<_> = guard.iter().cloned().collect();
+        drop(guard);
+        if let Err(e) = self.persist.save_all(&snapshot) {
+            warn!(error = %e, "config persist restore failed");
+        }
         Ok(last)
     }
 }

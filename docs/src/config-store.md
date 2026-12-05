@@ -1,6 +1,6 @@
 # Versioned config store
 
-Enterprise E3: every successful Admin mutation (and import/reload/rollback) appends an immutable snapshot. The first backend is **in-memory** (per control-plane process); Postgres/etcd adapters are planned next.
+Enterprise E3: every successful Admin mutation (and import/reload/rollback) appends an immutable snapshot. Backends: **memory** (default), **file** (JSON history), or **postgres** (shared table `pulsegw_config_versions`).
 
 ## Concepts
 
@@ -49,10 +49,24 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "If-Match: 2" \
 
 `If-Match` is optional; omitted → last-write-wins (still versions).
 
-## Limits (current)
+## Persist backends
 
-- Store is process-local — multi-replica CP does not yet share versions (E3.7/E3.8).
-- Capacity defaults to **256** snapshots (ring).
-- Prefer GitOps YAML as long-term source of truth; use versions for rollback / audit trail inside the running CP.
+```yaml
+admin:
+  persist:
+    backend: file          # memory | file | postgres
+    path: /var/lib/pulsegw/config-versions.json
+    # postgres_url: postgres://pulsegw:pulsegw@postgres:5432/pulsegw
+```
+
+| Backend | Behavior |
+|---------|----------|
+| `memory` | Process-local ring (default) |
+| `file` | Atomic JSON rewrite of full history on each commit |
+| `postgres` | Upsert into `pulsegw_config_versions` (auto-migrated); multi-replica CP can share history |
+
+On boot, file/postgres history is loaded into memory and the latest payload is applied to the live gateway. Capacity defaults to **256** in-memory snapshots (older rows remain in Postgres).
+
+Prefer GitOps YAML as long-term source of truth; use versions for rollback / audit trail inside the running CP.
 
 See also [Admin RBAC & audit](./rbac.md) and [ENTERPRISE_BACKLOG.md](../../ENTERPRISE_BACKLOG.md).

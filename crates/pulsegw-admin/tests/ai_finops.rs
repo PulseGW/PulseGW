@@ -29,6 +29,7 @@ async fn spawn_admin() -> SocketAddr {
             saml: None,
             scim: None,
             license: None,
+            persist: None,
         },
         tenants: vec![Tenant {
             id: "ai".into(),

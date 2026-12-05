@@ -1,0 +1,57 @@
+name: release-sign
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  packages: write
+
+jobs:
+  build-sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        run: cargo build -p pulsegw --release
+
+      - name: Checksums
+        run: |
+          mkdir -p dist
+          cp target/release/pulsegw dist/pulsegw-linux-amd64
+          (cd dist && sha256sum pulsegw-linux-amd64 > pulsegw-linux-amd64.sha256)
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Cosign keyless sign blob
+        env:
+          COSIGN_YES: "true"
+        run: |
+          cosign sign-blob --yes \
+            --bundle dist/pulsegw-linux-amd64.cosign.bundle \
+            dist/pulsegw-linux-amd64
+
+      - name: Verify blob
+        run: |
+          cosign verify-blob \
+            --bundle dist/pulsegw-linux-amd64.cosign.bundle \
+            --certificate-identity-regexp 'https://github.com/.*/\.github/workflows/release-sign\.yml@.*' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            dist/pulsegw-linux-amd64
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/pulsegw-linux-amd64
+            dist/pulsegw-linux-amd64.sha256
+            dist/pulsegw-linux-amd64.cosign.bundle
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

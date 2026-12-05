@@ -288,15 +288,41 @@ pub async fn saml_acs(
         )
             .into_response();
     };
-    if cfg.require_signature && cfg.idp_certificate_pem.is_none() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"require_signature set but no idp_certificate_pem"})),
-        )
-            .into_response();
+    if cfg.require_signature {
+        let Some(pem) = cfg.idp_certificate_pem.as_deref() else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error":"require_signature set but no idp_certificate_pem"})),
+            )
+                .into_response();
+        };
+        let xml_for_sig = if raw.trim_start().starts_with('<') {
+            raw.to_string()
+        } else {
+            use base64::Engine;
+            match base64::engine::general_purpose::STANDARD
+                .decode(raw.trim())
+                .or_else(|_| {
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(raw.trim())
+                }) {
+                Ok(b) => String::from_utf8(b).unwrap_or_default(),
+                Err(e) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({"error": format!("saml base64: {e}")})),
+                    )
+                        .into_response();
+                }
+            }
+        };
+        if let Err(e) = crate::saml_dsig::verify_xml_signature(&xml_for_sig, pem) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({"error": format!("saml signature: {e}")})),
+            )
+                .into_response();
+        }
     }
-    // Signature verification is best-effort in this release; presence of cert is recorded.
-    let _ = cfg.idp_certificate_pem.as_ref();
 
     let (subject, groups) = match parse_saml_response_xml(raw, &cfg.groups_attribute) {
         Ok(v) => v,

@@ -1,6 +1,7 @@
-//! SCIM 2.0 Users / Groups directory (in-memory) for IdP provisioning.
+//! SCIM 2.0 Users / Groups directory (in-memory + optional JSON file persist).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -8,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::router::AdminAppState;
@@ -40,9 +42,72 @@ pub struct ScimDirectory {
     groups: HashMap<String, ScimGroup>,
     /// userName / subject → user id
     by_username: HashMap<String, String>,
+    persist_path: Option<PathBuf>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ScimSnapshot {
+    users: Vec<ScimUser>,
+    groups: Vec<ScimGroup>,
 }
 
 impl ScimDirectory {
+    pub fn with_persist_path(path: Option<impl AsRef<std::path::Path>>) -> Self {
+        let mut dir = Self::default();
+        dir.persist_path = path.map(|p| p.as_ref().to_path_buf());
+        if let Some(p) = dir.persist_path.clone() {
+            if let Err(e) = dir.load_from_path(&p) {
+                warn!(error = %e, path = %p.display(), "scim load failed");
+            }
+        }
+        dir
+    }
+
+    fn load_from_path(&mut self, path: &std::path::Path) -> Result<(), String> {
+        if !path.exists() {
+            return Ok(());
+        }
+        let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let snap: ScimSnapshot = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        self.users.clear();
+        self.groups.clear();
+        self.by_username.clear();
+        for u in snap.users {
+            self.by_username.insert(u.user_name.clone(), u.id.clone());
+            self.users.insert(u.id.clone(), u);
+        }
+        for g in snap.groups {
+            self.groups.insert(g.id.clone(), g);
+        }
+        Ok(())
+    }
+
+    fn save(&self) {
+        let Some(path) = self.persist_path.as_ref() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let snap = ScimSnapshot {
+            users: self.users.values().cloned().collect(),
+            groups: self.groups.values().cloned().collect(),
+        };
+        match serde_json::to_string_pretty(&snap) {
+            Ok(raw) => {
+                let tmp = path.with_extension("json.tmp");
+                if let Err(e) = std::fs::write(&tmp, raw) {
+                    warn!(error = %e, "scim persist write failed");
+                    return;
+                }
+                if let Err(e) = std::fs::rename(&tmp, path) {
+                    warn!(error = %e, "scim persist rename failed");
+                }
+            }
+            Err(e) => warn!(error = %e, "scim persist serialize failed"),
+        }
+    }
+
     pub fn groups_for_user(&self, subject: &str) -> Vec<String> {
         let uid = self
             .by_username
@@ -71,6 +136,7 @@ impl ScimDirectory {
         self.by_username
             .insert(user.user_name.clone(), user.id.clone());
         self.users.insert(user.id.clone(), user.clone());
+        self.save();
         user
     }
 
@@ -79,7 +145,18 @@ impl ScimDirectory {
             group.id = format!("grp_{}", Uuid::new_v4().as_simple());
         }
         self.groups.insert(group.id.clone(), group.clone());
+        self.save();
         group
+    }
+
+    pub fn remove_user(&mut self, id: &str) -> bool {
+        if let Some(u) = self.users.remove(id) {
+            self.by_username.remove(&u.user_name);
+            self.save();
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -270,8 +347,7 @@ pub async fn delete_scim_user(
         )
             .into_response()
     })?;
-    if let Some(u) = dir.users.remove(&id) {
-        dir.by_username.remove(&u.user_name);
+    if dir.remove_user(&id) {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err((
