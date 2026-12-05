@@ -7,6 +7,7 @@ mod handlers;
 mod principal;
 mod rbac;
 mod router;
+mod secrets_api;
 mod store;
 mod surface;
 

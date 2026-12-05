@@ -4,7 +4,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use pulsegw_config::{load_from_json, load_from_yaml, validate};
+use pulsegw_config::{load_from_json, load_from_yaml, redact_gateway_config, validate};
 use pulsegw_core::{GatewayConfig, RoutingTable};
 use serde::Deserialize;
 use tracing::info;
@@ -81,7 +81,7 @@ pub async fn get_config_version(
     };
     Ok(Json(serde_json::json!({
         "meta": entry.meta,
-        "payload": entry.payload,
+        "payload": redact_gateway_config(&entry.payload),
     })))
 }
 
@@ -89,7 +89,13 @@ pub async fn export_config(
     State(state): State<AdminAppState>,
     Query(q): Query<ExportQuery>,
 ) -> Response {
-    let cfg = state.app.current_gateway_config();
+    // Prefer authored snapshot (may contain secret refs); redact sensitive literals.
+    let cfg = state
+        .store
+        .get(state.store.current_version())
+        .map(|v| v.payload)
+        .unwrap_or_else(|| state.app.current_gateway_config());
+    let cfg = redact_gateway_config(&cfg);
     let version = state.store.current_version();
     let format = q.format.as_deref().unwrap_or("json").to_ascii_lowercase();
     let mut response = if format == "yaml" || format == "yml" {
@@ -218,6 +224,7 @@ pub async fn rollback_config(
 }
 
 /// Apply a full gateway snapshot (listeners/admin.address immutable without restart).
+/// `cfg` is the authored form (may contain secret refs); runtime installs the resolved copy.
 pub fn apply_gateway_config(
     state: &AdminAppState,
     cfg: &GatewayConfig,
@@ -225,62 +232,7 @@ pub fn apply_gateway_config(
     action: &str,
     comment: Option<&str>,
 ) -> Result<(u64, String), Response> {
-    if let Err(e) = validate(cfg) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response());
-    }
-
-    let current_listeners = state.app.listeners.load();
-    if cfg.listeners.as_slice() != current_listeners.as_slice() {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({
-                "error": "listeners changed; process restart required (listener hot-reload is not supported)"
-            })),
-        )
-            .into_response());
-    }
-    let current_admin = state.app.admin_config.load();
-    if cfg.admin.address != current_admin.address {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({
-                "error": "admin.address changed; process restart required"
-            })),
-        )
-            .into_response());
-    }
-
-    let previous = state.app.load_table();
-    let new_table = RoutingTable::build_preserving(cfg, Some(previous.as_ref())).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response()
-    })?;
-    drop(previous);
-
-    if state.app.persist_to_disk {
-        if let Some(path) = state.app.config_path.as_ref() {
-            if let Err(e) = pulsegw_config::save_to_file(path, cfg) {
-                return Err((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({
-                        "error": format!("failed to persist config: {e}")
-                    })),
-                )
-                    .into_response());
-            }
-        }
-    }
-
-    state.app.admin_config.store(std::sync::Arc::new(cfg.admin.clone()));
-    state.app.store_consumers(cfg.consumers.clone());
-    state.app.store_table(new_table);
+    install_authored_config(state, cfg).map_err(|e| e.into_response())?;
 
     let version = state
         .store
@@ -294,4 +246,85 @@ pub fn apply_gateway_config(
         "ok",
     );
     Ok((version, event.id))
+}
+
+type InstallError = (StatusCode, Json<serde_json::Value>);
+
+/// Validate + resolve secrets + swap runtime tables. Persists **authored** YAML when enabled.
+pub fn install_authored_config(
+    state: &AdminAppState,
+    authored: &GatewayConfig,
+) -> Result<(), InstallError> {
+    if let Err(e) = validate(authored) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        ));
+    }
+
+    let current_listeners = state.app.listeners.load();
+    if authored.listeners.as_slice() != current_listeners.as_slice() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "listeners changed; process restart required (listener hot-reload is not supported)"
+            })),
+        ));
+    }
+    let current_admin = state.app.admin_config.load();
+    if authored.admin.address != current_admin.address {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "admin.address changed; process restart required"
+            })),
+        ));
+    }
+
+    let resolved = state.secrets.resolve_config(authored).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": format!("secret resolve failed: {e}")
+            })),
+        )
+    })?;
+
+    if let Err(e) = validate(&resolved) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        ));
+    }
+
+    let previous = state.app.load_table();
+    let new_table =
+        RoutingTable::build_preserving(&resolved, Some(previous.as_ref())).map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": e.to_string()})),
+            )
+        })?;
+    drop(previous);
+
+    if state.app.persist_to_disk {
+        if let Some(path) = state.app.config_path.as_ref() {
+            if let Err(e) = pulsegw_config::save_to_file(path, authored) {
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({
+                        "error": format!("failed to persist config: {e}")
+                    })),
+                ));
+            }
+        }
+    }
+
+    state
+        .app
+        .admin_config
+        .store(std::sync::Arc::new(resolved.admin.clone()));
+    state.app.store_consumers(resolved.consumers.clone());
+    state.app.store_table(new_table);
+    Ok(())
 }

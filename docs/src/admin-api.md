@@ -28,6 +28,10 @@ Bearer token = YAML `admin.token` or `PULSEGW_ADMIN_TOKEN`, **or** (when configu
 | GET | `/admin/config/export` | Live config (`?format=json\|yaml`) |
 | POST | `/admin/config/import` | Replace live config from body |
 | POST | `/admin/config/versions/{v}/rollback` | Restore snapshot (new version) |
+| GET | `/admin/secrets` | Secret binding metadata (no values) |
+| POST | `/admin/secrets/bindings` | Upsert binding |
+| DELETE | `/admin/secrets/{name}` | Delete binding |
+| POST | `/admin/secrets/{name}/rotate` | Re-resolve + version bump |
 | GET | `/admin/metrics` | Prometheus text |
 | GET | `/admin/plugins` | Built-in plugin schemas for Admin UI forms |
 | GET | `/admin/listeners` | Read-only listener binds (TLS / protocol) |

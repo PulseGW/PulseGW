@@ -1,5 +1,12 @@
 //! Configuration loading (YAML/JSON) and validation for PulseGW.
 
+mod secrets;
+
+pub use secrets::{
+    redact_consumer, redact_gateway_config, redact_json_value, redact_route, SecretBinding,
+    SecretBindingView, SecretError, SecretRef, SecretRegistry, SecretResult,
+};
+
 use std::fs;
 use std::path::Path;
 

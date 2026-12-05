@@ -531,8 +531,9 @@ E?
 
 **Durum (2026-03-06):**
 - **E1+E2:** RBAC + audit + Admin UI — tamam.
-- **E3 (kısmi):** In-memory `VersionedConfigStore`, `/admin/config*` (status/versions/export/import/rollback), `If-Match` / `X-PulseGW-Config-Version`, Admin UI Config sayfası, docs `config-store.md`.
-- **Sonraki:** E3.7 Postgres backend + multi-replica watch, veya E4 Secrets.
+- **E3 (kısmi):** In-memory versioned config store — tamam (Postgres/HA sonra).
+- **E4 (kısmi):** `env:` / `file:` / `secret://binding|vault` resolve, Admin bindings + rotate, GET redaction, docs `secrets.md`.
+- **Sonraki:** E5 multi-tenancy, E3 Postgres, veya Admin UI Secrets sayfası.
 
 ---
 

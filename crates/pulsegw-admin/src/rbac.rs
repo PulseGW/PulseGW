@@ -18,6 +18,11 @@ pub fn required_role(method: &Method, path: &str) -> AdminRole {
             AdminRole::Admin
         }
         Method::POST if path == "/admin/plugins/wasm" => AdminRole::Admin,
+        Method::POST if path == "/admin/secrets/bindings" => AdminRole::Admin,
+        Method::POST if path.starts_with("/admin/secrets/") && path.ends_with("/rotate") => {
+            AdminRole::Admin
+        }
+        Method::DELETE if path.starts_with("/admin/secrets/") => AdminRole::Admin,
         Method::POST | Method::PUT | Method::DELETE | Method::PATCH => AdminRole::Operator,
         _ => AdminRole::Admin,
     }

@@ -24,8 +24,12 @@ use crate::handlers::{
     register_wasm_stub, reload_config, upsert_consumer, upsert_route, upsert_upstream,
 };
 use crate::principal::AdminPrincipal;
+use crate::secrets_api::{
+    delete_secret_binding, list_secrets, rotate_secret, upsert_secret_binding,
+};
 use crate::store::VersionedConfigStore;
 use crate::surface::AdminSurface;
+use pulsegw_config::SecretRegistry;
 
 #[derive(Clone)]
 pub struct AdminApp {
@@ -33,18 +37,34 @@ pub struct AdminApp {
     pub metrics: Option<Arc<PrometheusHandle>>,
     pub audit: Arc<AuditLog>,
     pub store: Arc<VersionedConfigStore>,
+    pub secrets: Arc<SecretRegistry>,
 }
 
 impl AdminApp {
     pub fn new(state: AppState, metrics: Option<Arc<PrometheusHandle>>) -> Self {
         let store = Arc::new(VersionedConfigStore::default());
+        let secrets = Arc::new(SecretRegistry::default());
         let boot = state.current_gateway_config();
+        // Resolve boot secrets into runtime when possible (env/file refs in YAML).
+        if let Ok(resolved) = secrets.resolve_config(&boot) {
+            let _ = state.store_consumers(resolved.consumers.clone());
+            if let Ok(table) = pulsegw_core::RoutingTable::build_preserving(
+                &resolved,
+                Some(state.load_table().as_ref()),
+            ) {
+                state.store_table(table);
+            }
+            state
+                .admin_config
+                .store(std::sync::Arc::new(resolved.admin));
+        }
         store.seed(&boot, "bootstrap", Some("process start"));
         Self {
             state,
             metrics,
             audit: Arc::new(AuditLog::default()),
             store,
+            secrets,
         }
     }
 }
@@ -55,6 +75,7 @@ pub struct AdminAppState {
     pub app: AppState,
     pub audit: Arc<AuditLog>,
     pub store: Arc<VersionedConfigStore>,
+    pub secrets: Arc<SecretRegistry>,
 }
 
 impl From<&AdminApp> for AdminAppState {
@@ -63,6 +84,7 @@ impl From<&AdminApp> for AdminAppState {
             app: app.state.clone(),
             audit: app.audit.clone(),
             store: app.store.clone(),
+            secrets: app.secrets.clone(),
         }
     }
 }
@@ -97,12 +119,25 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
         .route("/admin/config/export", get(export_config))
         .route("/admin/config/versions", get(list_config_versions))
         .route("/admin/config/versions/{version}", get(get_config_version))
+        .route("/admin/secrets", get(list_secrets))
         .route("/admin/metrics", metrics_route)
         .route("/admin/plugins", get(list_plugins))
         .route("/admin/listeners", get(list_listeners));
 
     if surface == AdminSurface::Full {
         router = router
+            .route(
+                "/admin/secrets/bindings",
+                axum::routing::post(upsert_secret_binding),
+            )
+            .route(
+                "/admin/secrets/{name}",
+                axum::routing::delete(delete_secret_binding),
+            )
+            .route(
+                "/admin/secrets/{name}/rotate",
+                axum::routing::post(rotate_secret),
+            )
             .route("/admin/routes", get(list_routes).post(upsert_route))
             .route(
                 "/admin/routes/{id}",

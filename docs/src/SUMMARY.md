@@ -14,6 +14,7 @@
 - [Authentication](./authentication.md)
 - [Admin RBAC & audit](./rbac.md)
 - [Versioned config store](./config-store.md)
+- [Secrets](./secrets.md)
 - [Service discovery](./discovery.md)
 - [Operations](./operations.md)
 

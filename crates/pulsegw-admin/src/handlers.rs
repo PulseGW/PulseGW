@@ -4,18 +4,20 @@ use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use pulsegw_config::{load_from_file, save_to_file};
+use pulsegw_config::load_from_file;
 use pulsegw_core::{
     AppState, Consumer, GatewayConfig, ListenerConfig, Route, RoutingTable, Upstream,
 };
 use serde::Serialize;
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::audit::{self, with_audit_header};
+use crate::config_api::install_authored_config;
 use crate::principal::AdminPrincipal;
 use crate::router::AdminAppState;
 use crate::store::{self, with_config_version_header};
 use crate::surface::AdminSurface;
+use pulsegw_config::{redact_consumer, redact_route};
 
 #[derive(Serialize)]
 pub struct HealthResponse {
@@ -56,16 +58,16 @@ pub async fn health(
 fn mutation_response(
     state: &AdminAppState,
     principal: &AdminPrincipal,
+    authored: &GatewayConfig,
     action: &str,
     resource_type: &str,
     resource_id: &str,
     comment: &str,
     response: Response,
 ) -> Response {
-    let cfg = state.app.current_gateway_config();
     let version = state
         .store
-        .commit(&cfg, &principal.subject, Some(comment));
+        .commit(authored, &principal.subject, Some(comment));
     let event = audit::record_mutation(
         principal,
         &state.audit,
@@ -123,7 +125,7 @@ pub async fn list_routes(State(state): State<AdminAppState>) -> Json<Vec<Route>>
     let routes: Vec<Route> = table
         .route_order
         .iter()
-        .filter_map(|id| table.routes.get(id).map(|r| (**r).clone()))
+        .filter_map(|id| table.routes.get(id).map(|r| redact_route(r)))
         .collect();
     Json(routes)
 }
@@ -136,7 +138,7 @@ pub async fn get_route(
     table
         .routes
         .get(&id)
-        .map(|r| Json((**r).clone()))
+        .map(|r| Json(redact_route(r)))
         .ok_or_else(|| {
             (
                 StatusCode::NOT_FOUND,
@@ -165,19 +167,21 @@ pub async fn upsert_route(
         routes.push(route.clone());
     }
 
-    if let Err(err) = rebuild_and_store(&state.app, routes, upstreams) {
-        return err.into_response();
-    }
+    let authored = match rebuild_and_store(&state, routes, upstreams) {
+        Ok(cfg) => cfg,
+        Err(err) => return err.into_response(),
+    };
     let route_id = route.id.clone();
     info!(route_id = %route_id, "route upserted");
     mutation_response(
         &state,
         &principal,
+        &authored,
         "route.upsert",
         "route",
         &route_id,
         &format!("upsert route {route_id}"),
-        (StatusCode::OK, Json(route)).into_response(),
+        (StatusCode::OK, Json(redact_route(&route))).into_response(),
     )
 }
 
@@ -205,13 +209,15 @@ pub async fn delete_route(
             .into_response();
     }
 
-    if let Err(err) = rebuild_and_store(&state.app, routes, upstreams) {
-        return err.into_response();
-    }
+    let authored = match rebuild_and_store(&state, routes, upstreams) {
+        Ok(cfg) => cfg,
+        Err(err) => return err.into_response(),
+    };
     info!(route_id = %id, "route deleted");
     mutation_response(
         &state,
         &principal,
+        &authored,
         "route.delete",
         "route",
         &id,
@@ -294,15 +300,22 @@ pub async fn reload_config(
     }
     let _guard = state.app.write_lock.lock().await;
     match reload_from_disk(&state.app) {
-        Ok(body) => mutation_response(
-            &state,
-            &principal,
-            "config.reload",
-            "config",
-            "disk",
-            "reload from disk",
-            (StatusCode::OK, Json(body)).into_response(),
-        ),
+        Ok(body) => {
+            let authored = state.app.current_gateway_config();
+            if let Err(err) = install_authored_config(&state, &authored) {
+                return err.into_response();
+            }
+            mutation_response(
+                &state,
+                &principal,
+                &authored,
+                "config.reload",
+                "config",
+                "disk",
+                "reload from disk",
+                (StatusCode::OK, Json(body)).into_response(),
+            )
+        }
         Err(err) => err.into_response(),
     }
 }
@@ -406,14 +419,16 @@ pub async fn upsert_upstream(
         upstreams.push(upstream.clone());
     }
 
-    if let Err(err) = rebuild_and_store(&state.app, routes, upstreams) {
-        return err.into_response();
-    }
+    let authored = match rebuild_and_store(&state, routes, upstreams) {
+        Ok(cfg) => cfg,
+        Err(err) => return err.into_response(),
+    };
     let upstream_id = upstream.id.clone();
     info!(upstream_id = %upstream_id, "upstream upserted");
     mutation_response(
         &state,
         &principal,
+        &authored,
         "upstream.upsert",
         "upstream",
         &upstream_id,
@@ -454,13 +469,15 @@ pub async fn delete_upstream(
             .into_response();
     }
 
-    if let Err(err) = rebuild_and_store(&state.app, routes, upstreams) {
-        return err.into_response();
-    }
+    let authored = match rebuild_and_store(&state, routes, upstreams) {
+        Ok(cfg) => cfg,
+        Err(err) => return err.into_response(),
+    };
     info!(upstream_id = %id, "upstream deleted");
     mutation_response(
         &state,
         &principal,
+        &authored,
         "upstream.delete",
         "upstream",
         &id,
@@ -470,7 +487,13 @@ pub async fn delete_upstream(
 }
 
 pub async fn list_consumers(State(state): State<AdminAppState>) -> Json<Vec<Consumer>> {
-    let mut consumers: Vec<Consumer> = state.app.consumers.load().values().cloned().collect();
+    let mut consumers: Vec<Consumer> = state
+        .app
+        .consumers
+        .load()
+        .values()
+        .map(redact_consumer)
+        .collect();
     consumers.sort_by(|a, b| a.username.cmp(&b.username));
     Json(consumers)
 }
@@ -501,19 +524,21 @@ pub async fn upsert_consumer(
     } else {
         consumers.push(consumer.clone());
     }
-    if let Err(err) = persist_full(&state.app, None, None, Some(consumers)) {
-        return err.into_response();
-    }
+    let authored = match persist_full(&state, None, None, Some(consumers)) {
+        Ok(cfg) => cfg,
+        Err(err) => return err.into_response(),
+    };
     let username = consumer.username.clone();
     info!(username = %username, "consumer upserted");
     mutation_response(
         &state,
         &principal,
+        &authored,
         "consumer.upsert",
         "consumer",
         &username,
         &format!("upsert consumer {username}"),
-        (StatusCode::OK, Json(consumer)).into_response(),
+        (StatusCode::OK, Json(redact_consumer(&consumer))).into_response(),
     )
 }
 
@@ -537,13 +562,15 @@ pub async fn delete_consumer(
         )
             .into_response();
     }
-    if let Err(err) = persist_full(&state.app, None, None, Some(consumers)) {
-        return err.into_response();
-    }
+    let authored = match persist_full(&state, None, None, Some(consumers)) {
+        Ok(cfg) => cfg,
+        Err(err) => return err.into_response(),
+    };
     info!(username = %username, "consumer deleted");
     mutation_response(
         &state,
         &principal,
+        &authored,
         "consumer.delete",
         "consumer",
         &username,
@@ -602,59 +629,38 @@ pub async fn register_wasm_stub(
 }
 
 fn rebuild_and_store(
-    state: &AppState,
+    state: &AdminAppState,
     routes: Vec<Route>,
     upstreams: Vec<Upstream>,
-) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+) -> Result<GatewayConfig, (StatusCode, Json<serde_json::Value>)> {
     persist_full(state, Some(routes), Some(upstreams), None)
 }
 
 fn persist_full(
-    state: &AppState,
+    state: &AdminAppState,
     routes: Option<Vec<Route>>,
     upstreams: Option<Vec<Upstream>>,
     consumers: Option<Vec<Consumer>>,
-) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    let table = state.load_table();
-    let (cur_routes, cur_upstreams) = table.to_config_routes_upstreams();
-    drop(table);
+) -> Result<GatewayConfig, (StatusCode, Json<serde_json::Value>)> {
+    // Prefer authored snapshot (keeps secret refs) when available.
+    let baseline = state
+        .store
+        .get(state.store.current_version())
+        .map(|v| v.payload)
+        .unwrap_or_else(|| state.app.current_gateway_config());
 
-    let routes = routes.unwrap_or(cur_routes);
-    let upstreams = upstreams.unwrap_or(cur_upstreams);
-    let consumers = consumers.unwrap_or_else(|| state.consumers.load().values().cloned().collect());
+    let routes = routes.unwrap_or(baseline.routes);
+    let upstreams = upstreams.unwrap_or(baseline.upstreams);
+    let consumers = consumers.unwrap_or(baseline.consumers);
 
-    let cfg = GatewayConfig {
-        listeners: (**state.listeners.load()).clone(),
-        admin: (**state.admin_config.load()).clone(),
+    let authored = GatewayConfig {
+        listeners: baseline.listeners,
+        admin: baseline.admin,
         routes,
         upstreams,
-        consumers: consumers.clone(),
+        consumers,
     };
 
-    let previous = state.load_table();
-    let new_table = RoutingTable::build_preserving(&cfg, Some(previous.as_ref())).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": e.to_string()})),
-        )
-    })?;
-    drop(previous);
-
-    if state.persist_to_disk {
-        if let Some(path) = state.config_path.as_ref() {
-            if let Err(e) = save_to_file(path, &cfg) {
-                warn!(error = %e, path = %path.display(), "config persistence failed");
-                return Err((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({
-                        "error": format!("failed to persist config: {e}")
-                    })),
-                ));
-            }
-        }
-    }
-
-    state.store_table(new_table);
-    state.store_consumers(consumers);
-    Ok(())
+    install_authored_config(state, &authored)?;
+    Ok(authored)
 }

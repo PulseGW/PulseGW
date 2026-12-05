@@ -32,6 +32,7 @@ admin:
 
 consumers:
   - username: alice
+    # Prefer secret refs in production, e.g. env:ALICE_API_KEY or secret://binding/alice
     api_key: "alice-key"
     labels:
       team: demo
