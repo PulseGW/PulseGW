@@ -11,6 +11,7 @@ use http::{Request, Response, StatusCode};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde::Deserialize;
+use tokio::sync::OnceCell;
 
 use crate::context::ProxyContext;
 use crate::error::{PluginError, PluginResult};
@@ -111,10 +112,31 @@ impl DistributedRateLimiter for RedisRateLimiter {
     }
 }
 
+/// Lazily connects to Redis on first request (avoids `block_on` inside the async runtime).
+struct LazyRedisLimiter {
+    url: String,
+    limit: u32,
+    prefix: String,
+    cell: OnceCell<Arc<dyn DistributedRateLimiter>>,
+}
+
+impl LazyRedisLimiter {
+    async fn get(&self) -> PluginResult<&Arc<dyn DistributedRateLimiter>> {
+        self.cell
+            .get_or_try_init(|| async {
+                let lim =
+                    RedisRateLimiter::connect(&self.url, self.limit, self.prefix.clone()).await?;
+                Ok(Arc::new(lim) as Arc<dyn DistributedRateLimiter>)
+            })
+            .await
+    }
+}
+
 enum LimiterKind {
     Global(RateLimiter<NotKeyed, InMemoryState, DefaultClock>),
     Keyed(RateLimiter<String, DefaultKeyedStateStore<String>, DefaultClock>),
     Distributed(Arc<dyn DistributedRateLimiter>),
+    DistributedLazy(LazyRedisLimiter),
 }
 
 pub struct RateLimitPlugin {
@@ -150,6 +172,9 @@ impl Plugin for RateLimitPlugin {
             LimiterKind::Global(lim) => lim.check().is_ok(),
             LimiterKind::Keyed(lim) => lim.check_key(&self.identity_key(ctx)).is_ok(),
             LimiterKind::Distributed(lim) => lim.check(&self.identity_key(ctx)).await?,
+            LimiterKind::DistributedLazy(lazy) => {
+                lazy.get().await?.check(&self.identity_key(ctx)).await?
+            }
         };
 
         if allowed {
@@ -198,10 +223,15 @@ impl PluginFactory for RateLimitFactory {
             } else {
                 cfg.redis_prefix.clone()
             };
-            let limiter = tokio::runtime::Handle::current()
-                .block_on(RedisRateLimiter::connect(&url, limit, prefix))?;
+            // Defer Redis connect until the first request — `create()` runs on the
+            // request path inside the Tokio runtime, so `block_on` would panic.
             return Ok(Arc::new(RateLimitPlugin {
-                limiter: LimiterKind::Distributed(Arc::new(limiter)),
+                limiter: LimiterKind::DistributedLazy(LazyRedisLimiter {
+                    url,
+                    limit,
+                    prefix,
+                    cell: OnceCell::new(),
+                }),
                 key_by: cfg.key_by,
             }));
         }
