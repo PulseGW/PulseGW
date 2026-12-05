@@ -22,15 +22,35 @@ fn default_listeners() -> Vec<ListenerConfig> {
     vec![ListenerConfig {
         address: "0.0.0.0:8080".into(),
         tls: None,
+        protocol: ListenerProtocol::Http,
+        upstream_id: None,
     }]
+}
+
+/// Data-plane listener mode.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ListenerProtocol {
+    /// HTTP/1.1 + HTTP/2 reverse proxy (default).
+    #[default]
+    Http,
+    /// Raw TCP byte tunnel to an upstream (L4).
+    Tcp,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ListenerConfig {
     pub address: String,
     /// Optional TLS termination for this listener (PEM cert + key paths).
+    /// Only applied for [`ListenerProtocol::Http`].
     #[serde(default)]
     pub tls: Option<TlsConfig>,
+    /// `http` (default) or `tcp` stream proxy.
+    #[serde(default)]
+    pub protocol: ListenerProtocol,
+    /// Required when `protocol: tcp` — upstream id to tunnel into.
+    #[serde(default)]
+    pub upstream_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

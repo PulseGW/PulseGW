@@ -55,7 +55,16 @@ pub fn build_client_with_connect_timeout(connect_timeout: Duration) -> HttpClien
 }
 
 pub fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    strip_hop_by_hop_with(headers, false);
+}
+
+/// Strip hop-by-hop headers. When `preserve_grpc` is set, keep `te` / `trailers`
+/// so gRPC over HTTP/2 can negotiate trailers correctly.
+pub fn strip_hop_by_hop_with(headers: &mut HeaderMap, preserve_grpc: bool) {
     for name in HOP_BY_HOP {
+        if preserve_grpc && (*name == "te" || *name == "trailers") {
+            continue;
+        }
         headers.remove(*name);
     }
     if let Some(conn) = headers.get(header::CONNECTION).cloned() {
@@ -70,6 +79,13 @@ pub fn strip_hop_by_hop(headers: &mut HeaderMap) {
             }
         }
     }
+}
+
+pub fn is_grpc_request(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with("application/grpc"))
 }
 
 pub fn inject_forward_headers(
@@ -107,17 +123,42 @@ pub async fn forward_request(
     client: &HttpClient,
     upstream: &UpstreamRuntime,
     peer: &PeerState,
-    mut req: Request<BoxBody>,
+    req: Request<BoxBody>,
     client_addr: Option<&str>,
     route_timeout: Option<&TimeoutConfig>,
     forwarded_proto: &str,
     host_override: Option<&str>,
 ) -> Result<Response<BoxBody>, ForwardError> {
+    forward_request_with(
+        client,
+        upstream,
+        peer,
+        req,
+        client_addr,
+        route_timeout,
+        forwarded_proto,
+        host_override,
+        false,
+    )
+    .await
+}
+
+pub async fn forward_request_with(
+    client: &HttpClient,
+    upstream: &UpstreamRuntime,
+    peer: &PeerState,
+    mut req: Request<BoxBody>,
+    client_addr: Option<&str>,
+    route_timeout: Option<&TimeoutConfig>,
+    forwarded_proto: &str,
+    host_override: Option<&str>,
+    preserve_grpc: bool,
+) -> Result<Response<BoxBody>, ForwardError> {
     let timeout_cfg = route_timeout
         .cloned()
         .unwrap_or_else(|| upstream.timeout.clone());
 
-    strip_hop_by_hop(req.headers_mut());
+    strip_hop_by_hop_with(req.headers_mut(), preserve_grpc);
     inject_forward_headers(req.headers_mut(), client_addr, forwarded_proto);
 
     let authority = host_override
@@ -169,7 +210,7 @@ pub async fn forward_request(
                 .map_err(|e| -> BoxError { Box::new(e) })
                 .boxed();
             let mut out = Response::from_parts(parts, boxed);
-            strip_hop_by_hop(out.headers_mut());
+            strip_hop_by_hop_with(out.headers_mut(), preserve_grpc);
             Ok(out)
         }
         Ok(Err(e)) => {

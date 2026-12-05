@@ -9,7 +9,7 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
-use pulsegw_core::{AppState, ListenerConfig, PeerPickHint};
+use pulsegw_core::{AppState, ListenerConfig, ListenerProtocol, PeerPickHint};
 use pulsegw_metrics::{
     record_circuit_open, record_request, record_upstream_error, record_upstream_latency,
 };
@@ -22,9 +22,11 @@ use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 
 use crate::forward::{
-    build_client_with_connect_timeout, error_response, forward_request, ForwardError, HttpClient,
+    build_client_with_connect_timeout, error_response, forward_request_with, is_grpc_request,
+    ForwardError, HttpClient,
 };
 use crate::health::spawn_health_checkers;
+use crate::stream::serve_tcp_listener;
 use crate::tls::load_tls_acceptor;
 use crate::ws::{bridge_upgraded, handshake_upstream_upgrade, is_upgrade_request};
 
@@ -59,6 +61,8 @@ impl ProxyServer {
         self.serve_listeners(vec![ListenerConfig {
             address: addr.to_string(),
             tls: None,
+            protocol: ListenerProtocol::Http,
+            upstream_id: None,
         }])
         .await
     }
@@ -72,7 +76,12 @@ impl ProxyServer {
         let mut set = JoinSet::new();
         for listener in listeners {
             let this = self.clone();
-            set.spawn(async move { this.serve_one(listener).await });
+            set.spawn(async move {
+                match listener.protocol {
+                    ListenerProtocol::Tcp => serve_tcp_listener(this.state.clone(), listener).await,
+                    ListenerProtocol::Http => this.serve_one(listener).await,
+                }
+            });
         }
 
         while let Some(joined) = set.join_next().await {
@@ -185,7 +194,7 @@ impl ProxyServer {
             return error_response(StatusCode::NOT_FOUND, "route not found");
         };
 
-        let plugin_chain = match self.plugins.create_chain(&route.plugins) {
+        let plugin_chain = match self.plugins.chain_for(&route.plugins) {
             Ok(c) => c,
             Err(e) => {
                 warn!(error = %e, "plugin chain build failed");
@@ -317,10 +326,15 @@ impl ProxyServer {
             return error_response(StatusCode::BAD_GATEWAY, "upstream missing");
         };
 
-        let retry_times = ctx
+        let is_grpc = is_grpc_request(req.headers());
+        let mut retry_times = ctx
             .get_ext("retry_times")
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(0);
+        // gRPC / streaming bodies cannot be safely buffered for retries.
+        if is_grpc {
+            retry_times = 0;
+        }
         let retry_statuses: Vec<u16> = ctx
             .get_ext("retry_statuses")
             .map(|s| {
@@ -334,14 +348,23 @@ impl ProxyServer {
         let client_addr = remote.map(|a| a.ip().to_string());
         let attempts = retry_times.saturating_add(1);
 
-        // Buffer body so retries can re-send (streaming preserved when times=0 via clone of bytes).
         let (parts, body) = req.into_parts();
-        let body_bytes = match body.collect().await {
-            Ok(c) => c.to_bytes(),
-            Err(e) => {
-                warn!(error = %e, "failed to read body");
-                return error_response(StatusCode::BAD_REQUEST, "invalid body");
+
+        // Stream when no retries are needed (incl. gRPC); buffer only for retry replay.
+        enum BodyMode {
+            Stream(BoxBody),
+            Buffered(bytes::Bytes),
+        }
+        let mut body_mode = if attempts > 1 {
+            match body.collect().await {
+                Ok(c) => BodyMode::Buffered(c.to_bytes()),
+                Err(e) => {
+                    warn!(error = %e, "failed to read body");
+                    return error_response(StatusCode::BAD_REQUEST, "invalid body");
+                }
             }
+        } else {
+            BodyMode::Stream(body)
         };
 
         let mut last_error: Option<ForwardError> = None;
@@ -360,9 +383,16 @@ impl ProxyServer {
             };
             peer.acquire();
             let up_start = std::time::Instant::now();
-            let attempt_req =
-                Request::from_parts(parts.clone(), full_body(body_bytes.clone()));
-            let result = forward_request(
+            let attempt_req = match &mut body_mode {
+                BodyMode::Buffered(bytes) => {
+                    Request::from_parts(parts.clone(), full_body(bytes.clone()))
+                }
+                BodyMode::Stream(streamed) => {
+                    let taken = std::mem::replace(streamed, full_body(bytes::Bytes::new()));
+                    Request::from_parts(parts.clone(), taken)
+                }
+            };
+            let result = forward_request_with(
                 &self.client,
                 &upstream,
                 &peer,
@@ -371,6 +401,7 @@ impl ProxyServer {
                 route.timeout.as_ref(),
                 forwarded_proto,
                 host_override.as_deref(),
+                is_grpc,
             )
             .await;
 
@@ -381,7 +412,7 @@ impl ProxyServer {
             match result {
                 Ok(resp) => {
                     let status = resp.status();
-                    let retryable = retry_statuses.contains(&status.as_u16());
+                    let retryable = !is_grpc && retry_statuses.contains(&status.as_u16());
                     if status.is_server_error() {
                         peer.mark_failure(unhealthy);
                         if peer.circuit_on_failure(upstream.circuit_breaker.as_ref()) {

@@ -281,6 +281,8 @@ impl AppState {
             listeners: Arc::new(ArcSwap::from_pointee(vec![ListenerConfig {
                 address: "0.0.0.0:0".into(),
                 tls: None,
+                protocol: crate::config::ListenerProtocol::Http,
+                upstream_id: None,
             }])),
             admin_config: Arc::new(ArcSwap::from_pointee(AdminConfig {
                 address: "127.0.0.1:0".into(),
@@ -346,6 +348,8 @@ mod tests {
             listeners: vec![ListenerConfig {
                 address: "0.0.0.0:8080".into(),
                 tls: None,
+                protocol: crate::config::ListenerProtocol::Http,
+                upstream_id: None,
             }],
             admin: Default::default(),
             routes: vec![Route {

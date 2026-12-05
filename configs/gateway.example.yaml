@@ -1,10 +1,16 @@
 listeners:
   - address: "0.0.0.0:8080"
-  # TLS listener example (uncomment and point at PEM files):
+    protocol: http
+  # TLS listener (HTTP/2 ALPN enabled for gRPC):
   # - address: "0.0.0.0:8443"
+  #   protocol: http
   #   tls:
   #     cert_file: "certs/server.crt"
   #     key_file: "certs/server.key"
+  # Raw TCP stream proxy (L4 tunnel to an upstream):
+  # - address: "0.0.0.0:9000"
+  #   protocol: tcp
+  #   upstream_id: echo
 
 admin:
   address: "127.0.0.1:9180"

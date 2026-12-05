@@ -35,7 +35,8 @@ pub fn load_tls_acceptor(tls: &TlsConfig) -> anyhow::Result<TlsAcceptor> {
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .context("building rustls ServerConfig")?;
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    // Prefer HTTP/2 (gRPC) then fall back to HTTP/1.1.
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
 
     Ok(TlsAcceptor::from(Arc::new(config)))
 }

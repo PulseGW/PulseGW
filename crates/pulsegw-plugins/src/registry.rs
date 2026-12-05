@@ -1,5 +1,7 @@
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
 use pulsegw_core::{Consumer, PluginConfig};
@@ -13,10 +15,20 @@ use crate::error::{PluginError, PluginResult};
 use crate::ext::{LuaPluginFactory, WasmPluginFactory};
 use crate::trait_plugin::{Plugin, PluginFactory};
 
-/// Built-in plugin factory registry.
+const CHAIN_CACHE_MAX: usize = 512;
+
+/// Built-in plugin factory registry with fingerprint-cached chains.
 #[derive(Clone, Default)]
 pub struct PluginRegistry {
     factories: HashMap<&'static str, Arc<dyn PluginFactory>>,
+    chain_cache: Arc<Mutex<HashMap<u64, Arc<Vec<Arc<dyn Plugin>>>>>>,
+}
+
+fn fingerprint(configs: &[PluginConfig]) -> u64 {
+    let bytes = serde_json::to_vec(configs).unwrap_or_default();
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl PluginRegistry {
@@ -53,6 +65,34 @@ impl PluginRegistry {
         self.factories.insert(factory.name(), factory);
     }
 
+    /// Build (or reuse) a plugin chain for the given configs.
+    ///
+    /// Chains are keyed by a stable JSON fingerprint so stateful plugins
+    /// (rate-limit, response-cache) keep process-local state across requests.
+    pub fn chain_for(&self, configs: &[PluginConfig]) -> PluginResult<Arc<Vec<Arc<dyn Plugin>>>> {
+        let fp = fingerprint(configs);
+        if let Ok(cache) = self.chain_cache.lock() {
+            if let Some(hit) = cache.get(&fp) {
+                return Ok(Arc::clone(hit));
+            }
+        }
+
+        let chain = Arc::new(self.create_chain(configs)?);
+        if let Ok(mut cache) = self.chain_cache.lock() {
+            if cache.len() >= CHAIN_CACHE_MAX {
+                cache.clear();
+            }
+            cache.insert(fp, Arc::clone(&chain));
+        }
+        Ok(chain)
+    }
+
+    pub fn clear_chain_cache(&self) {
+        if let Ok(mut cache) = self.chain_cache.lock() {
+            cache.clear();
+        }
+    }
+
     pub fn create_chain(
         &self,
         configs: &[PluginConfig],
@@ -69,5 +109,46 @@ impl PluginRegistry {
             chain.push(factory.create(&cfg.config)?);
         }
         Ok(chain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pulsegw_core::PluginConfig;
+
+    #[test]
+    fn chain_for_reuses_same_instances() {
+        let reg = PluginRegistry::with_builtins();
+        let configs = vec![PluginConfig {
+            name: "rate-limit".into(),
+            enabled: true,
+            config: serde_json::json!({
+                "requests_per_second": 50,
+                "burst": 50,
+                "key_by": "global"
+            }),
+        }];
+        let a = reg.chain_for(&configs).expect("chain a");
+        let b = reg.chain_for(&configs).expect("chain b");
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(a.len(), 1);
+        // Same plugin Arc inside the chain.
+        assert!(Arc::ptr_eq(&a[0], &b[0]));
+    }
+
+    #[test]
+    fn fingerprint_changes_with_config() {
+        let a = fingerprint(&[PluginConfig {
+            name: "logging".into(),
+            enabled: true,
+            config: serde_json::json!({}),
+        }]);
+        let b = fingerprint(&[PluginConfig {
+            name: "logging".into(),
+            enabled: false,
+            config: serde_json::json!({}),
+        }]);
+        assert_ne!(a, b);
     }
 }

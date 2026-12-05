@@ -92,7 +92,7 @@ impl CacheStore {
     }
 }
 
-/// Process-wide store so entries survive per-request `create_chain` rebuilds.
+/// Process-wide store (also safe if a chain is rebuilt; primary reuse is via `chain_for`).
 fn shared_store() -> Arc<Mutex<CacheStore>> {
     static STORE: OnceLock<Arc<Mutex<CacheStore>>> = OnceLock::new();
     STORE

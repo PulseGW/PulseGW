@@ -363,6 +363,8 @@ fn routing_table_rejects_duplicate_route() {
         listeners: vec![pulsegw_core::ListenerConfig {
             address: "0.0.0.0:1".into(),
             tls: None,
+            protocol: pulsegw_core::ListenerProtocol::Http,
+            upstream_id: None,
         }],
         admin: Default::default(),
         routes: vec![route.clone(), route],
@@ -569,4 +571,67 @@ routes:
         String::from_utf8_lossy(&body).contains("path=/echo/tls"),
         "unexpected body"
     );
+}
+
+#[tokio::test]
+async fn tcp_stream_proxy_tunnels_bytes() {
+    init_crypto();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Raw TCP echo upstream.
+    let (up_listener, up_addr) = bind_ephemeral().await;
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = up_listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                if let Ok(n) = stream.read(&mut buf).await {
+                    let _ = stream.write_all(&buf[..n]).await;
+                }
+            });
+        }
+    });
+
+    let (proxy_listener, proxy_addr) = bind_ephemeral().await;
+    drop(proxy_listener);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    let yaml = format!(
+        r#"
+listeners:
+  - address: "127.0.0.1:{proxy_port}"
+    protocol: tcp
+    upstream_id: echo
+admin:
+  address: "127.0.0.1:0"
+  token: "test-token"
+upstreams:
+  - id: echo
+    nodes:
+      - host: 127.0.0.1
+        port: {up_port}
+routes: []
+"#,
+        proxy_port = proxy_addr.port(),
+        up_port = up_addr.port(),
+    );
+    let cfg = load_from_yaml(&yaml).unwrap();
+    let table = RoutingTable::build(&cfg).unwrap();
+    let state = AppState::from_gateway(table, &cfg, None);
+    let listeners = cfg.listeners.clone();
+    tokio::spawn(async move {
+        ProxyServer::new(state)
+            .serve_listeners(listeners)
+            .await
+            .unwrap();
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let mut client = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+    client.write_all(b"ping-tcp").await.unwrap();
+    let mut buf = [0u8; 16];
+    let n = client.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"ping-tcp");
 }

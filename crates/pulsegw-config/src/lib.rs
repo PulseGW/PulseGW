@@ -79,6 +79,28 @@ pub fn validate(config: &GatewayConfig) -> ConfigResult<()> {
             "admin.token must not be empty".into(),
         )));
     }
+    for listener in &config.listeners {
+        if listener.protocol == pulsegw_core::ListenerProtocol::Tcp {
+            let Some(ref upstream_id) = listener.upstream_id else {
+                return Err(ConfigError::Core(CoreError::Validation(format!(
+                    "tcp listener {} requires upstream_id",
+                    listener.address
+                ))));
+            };
+            if !config.upstreams.iter().any(|u| u.id == *upstream_id) {
+                return Err(ConfigError::Core(CoreError::Validation(format!(
+                    "tcp listener {} upstream_id `{upstream_id}` not found",
+                    listener.address
+                ))));
+            }
+            if listener.tls.is_some() {
+                return Err(ConfigError::Core(CoreError::Validation(format!(
+                    "tcp listener {} does not support tls yet",
+                    listener.address
+                ))));
+            }
+        }
+    }
     // Building the table exercises orphan/duplicate checks.
     let _ = RoutingTable::build(config)?;
     Ok(())
