@@ -186,6 +186,9 @@ pub struct AdminConfig {
     /// keep full access (backward compatible). Static admin token is always `superadmin`.
     #[serde(default)]
     pub rbac: Option<AdminRbacConfig>,
+    /// GitOps / change-request gates for production mutations.
+    #[serde(default)]
+    pub gitops: Option<AdminGitopsConfig>,
 }
 
 impl Default for AdminConfig {
@@ -195,8 +198,24 @@ impl Default for AdminConfig {
             token: default_admin_token(),
             oidc: None,
             rbac: None,
+            gitops: None,
         }
     }
+}
+
+/// Change-request / webhook controls for the Admin control plane.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdminGitopsConfig {
+    /// When true, direct Admin CRUD returns **423** (except `superadmin` break-glass).
+    /// Mutations must go through `/admin/changes` approve → apply.
+    #[serde(default)]
+    pub require_approval: bool,
+    /// Shared secret for `POST /admin/gitops/webhook` (Git push / PR merge).
+    #[serde(default)]
+    pub webhook_token: Option<String>,
+    /// When true, webhook creates an approved change and applies immediately.
+    #[serde(default)]
+    pub auto_apply_webhook: bool,
 }
 
 fn default_admin_address() -> String {

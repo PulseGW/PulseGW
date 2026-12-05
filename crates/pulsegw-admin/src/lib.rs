@@ -2,6 +2,8 @@
 
 mod audit;
 mod auth;
+mod change_store;
+mod changes_api;
 mod config_api;
 mod consumers_api;
 mod handlers;

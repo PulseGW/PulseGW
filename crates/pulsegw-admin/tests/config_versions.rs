@@ -29,6 +29,7 @@ fn sample_config(admin_port: u16) -> GatewayConfig {
             token: "test-token".into(),
             oidc: None,
             rbac: None,
+            gitops: None,
         },
         tenants: vec![],
         routes: vec![Route {

@@ -14,6 +14,11 @@ use tracing::info;
 
 use crate::audit::{self, AuditLog};
 use crate::auth::{auth_methods, me, require_bearer};
+use crate::change_store::ChangeStore;
+use crate::changes_api::{
+    approve_change, apply_change, create_change, get_change, gitops_webhook, list_changes,
+    reject_change,
+};
 use crate::config_api::{
     export_config, get_config_status, get_config_version, import_config, list_config_versions,
     rollback_config,
@@ -43,6 +48,7 @@ pub struct AdminApp {
     pub audit: Arc<AuditLog>,
     pub store: Arc<VersionedConfigStore>,
     pub secrets: Arc<SecretRegistry>,
+    pub changes: Arc<ChangeStore>,
 }
 
 impl AdminApp {
@@ -70,6 +76,7 @@ impl AdminApp {
             audit: Arc::new(AuditLog::default()),
             store,
             secrets,
+            changes: Arc::new(ChangeStore::default()),
         }
     }
 }
@@ -81,6 +88,7 @@ pub struct AdminAppState {
     pub audit: Arc<AuditLog>,
     pub store: Arc<VersionedConfigStore>,
     pub secrets: Arc<SecretRegistry>,
+    pub changes: Arc<ChangeStore>,
 }
 
 impl From<&AdminApp> for AdminAppState {
@@ -90,6 +98,7 @@ impl From<&AdminApp> for AdminAppState {
             audit: app.audit.clone(),
             store: app.store.clone(),
             secrets: app.secrets.clone(),
+            changes: app.changes.clone(),
         }
     }
 }
@@ -145,6 +154,24 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
             .route(
                 "/admin/tenants/{id}/quotas",
                 get(get_tenant_quotas).put(put_tenant_quotas),
+            )
+            .route("/admin/changes", get(list_changes).post(create_change))
+            .route("/admin/changes/{id}", get(get_change))
+            .route(
+                "/admin/changes/{id}/approve",
+                axum::routing::post(approve_change),
+            )
+            .route(
+                "/admin/changes/{id}/reject",
+                axum::routing::post(reject_change),
+            )
+            .route(
+                "/admin/changes/{id}/apply",
+                axum::routing::post(apply_change),
+            )
+            .route(
+                "/admin/gitops/webhook",
+                axum::routing::post(gitops_webhook),
             )
             .route(
                 "/admin/secrets/bindings",
@@ -212,6 +239,8 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
                 "/admin/tenants/{id}/quotas",
                 get(get_tenant_quotas),
             )
+            .route("/admin/changes", get(list_changes))
+            .route("/admin/changes/{id}", get(get_change))
             .route("/admin/routes", get(list_routes))
             .route("/admin/routes/{id}", get(get_route))
             .route("/admin/upstreams", get(list_upstreams))

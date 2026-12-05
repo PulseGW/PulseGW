@@ -232,6 +232,7 @@ pub fn apply_gateway_config(
     action: &str,
     comment: Option<&str>,
 ) -> Result<(u64, String), Response> {
+    crate::changes_api::ensure_direct_mutation_allowed(state, principal, action)?;
     install_authored_config(state, cfg).map_err(|e| e.into_response())?;
 
     let version = state

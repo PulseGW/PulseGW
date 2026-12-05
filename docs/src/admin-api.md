@@ -28,6 +28,12 @@ Bearer token = YAML `admin.token` or `PULSEGW_ADMIN_TOKEN`, **or** (when configu
 | GET | `/admin/config/export` | Live config (`?format=json\|yaml`) |
 | POST | `/admin/config/import` | Replace live config from body |
 | POST | `/admin/config/versions/{v}/rollback` | Restore snapshot (new version) |
+| GET/POST | `/admin/changes` | List / create change requests |
+| GET | `/admin/changes/{id}` | Change detail |
+| POST | `/admin/changes/{id}/approve` | Approve (admin) |
+| POST | `/admin/changes/{id}/reject` | Reject (admin) |
+| POST | `/admin/changes/{id}/apply` | Apply approved snapshot (admin) |
+| POST | `/admin/gitops/webhook` | CI webhook import (`X-PulseGW-Gitops-Token`) |
 | GET | `/admin/secrets` | Secret binding metadata (no values) |
 | POST | `/admin/secrets/bindings` | Upsert binding |
 | DELETE | `/admin/secrets/{name}` | Delete binding |

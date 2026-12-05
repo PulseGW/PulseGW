@@ -17,6 +17,7 @@
 - [Secrets](./secrets.md)
 - [Multi-tenancy](./tenancy.md)
 - [Quotas & consumer keys](./quotas.md)
+- [GitOps changes](./gitops.md)
 - [Service discovery](./discovery.md)
 - [Operations](./operations.md)
 

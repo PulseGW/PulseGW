@@ -28,6 +28,7 @@ fn sample_config(admin_port: u16, rbac: Option<AdminRbacConfig>) -> GatewayConfi
             token: "test-token".into(),
             oidc: None,
             rbac,
+            gitops: None,
         },
         tenants: vec![],
         routes: vec![Route {

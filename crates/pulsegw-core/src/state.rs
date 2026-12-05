@@ -408,6 +408,7 @@ impl AppState {
                 token,
                 oidc: None,
                 rbac: None,
+            gitops: None,
             })),
             consumers: Arc::new(ArcSwap::from_pointee(HashMap::new())),
             tenants: Arc::new(ArcSwap::from_pointee(Vec::new())),
