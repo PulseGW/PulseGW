@@ -10,9 +10,11 @@ on:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
 concurrency:
-  group: docs
+  group: pages
   cancel-in-progress: true
 
 jobs:
@@ -29,8 +31,16 @@ jobs:
       - name: Build book
         working-directory: docs
         run: mdbook build
-      # GitHub Pages is unavailable on this repo's plan; keep the built book as a CI artifact.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-pages-artifact@v3
         with:
-          name: pulsegw-docs
           path: docs/book
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
