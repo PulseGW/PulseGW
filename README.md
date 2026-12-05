@@ -56,6 +56,8 @@ Hot-reload uses `arc-swap`: admin writes rebuild a new `RoutingTable` and atomic
 
 Routes support optional `hosts` (empty = any). Method mismatch returns **405**. Admin disk write-back is off by default (`PULSEGW_PERSIST_CONFIG=1` to enable); prefer GitOps reload. Listener changes require process restart.
 
+Process roles: `--role all` (default), `--role data` (proxy + observability), `--role control` (Admin CRUD + persist). Override admin bind with `PULSEGW_ADMIN_ADDRESS`.
+
 ## Benchmarks
 
 See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).

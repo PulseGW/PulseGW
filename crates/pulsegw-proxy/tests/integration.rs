@@ -161,6 +161,7 @@ async fn proxy_forwards_to_upstream() {
                 metrics: None,
             },
             admin_addr,
+            pulsegw_admin::AdminSurface::Full,
         )
         .await
         .unwrap();
@@ -215,6 +216,7 @@ async fn admin_hot_reload_adds_route() {
                     metrics: None,
                 },
                 admin_addr,
+                pulsegw_admin::AdminSurface::Full,
             )
             .await
             .unwrap();
@@ -446,6 +448,7 @@ async fn persists_admin_route_to_disk() {
                     metrics: None,
                 },
                 admin_addr,
+                pulsegw_admin::AdminSurface::Full,
             )
             .await
             .unwrap();

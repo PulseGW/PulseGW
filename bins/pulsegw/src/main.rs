@@ -4,13 +4,25 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use clap::Parser;
-use pulsegw_admin::{reload_from_disk, serve_admin, AdminApp};
+use clap::{Parser, ValueEnum};
+use pulsegw_admin::{reload_from_disk, serve_admin, AdminApp, AdminSurface};
 use pulsegw_config::{build_table, load_from_file};
 use pulsegw_core::AppState;
 use pulsegw_metrics::{init_tracing, install_prometheus_recorder};
 use pulsegw_proxy::{ensure_crypto_provider, ProxyServer};
 use tracing::{info, warn};
+
+/// Process role: combined (default), data-plane only, or control-plane only.
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum Role {
+    /// Proxy + full Admin API (single process).
+    #[default]
+    All,
+    /// Data plane: proxy + config watch + observability Admin (health/metrics).
+    Data,
+    /// Control plane: full Admin API with disk persist; no proxy.
+    Control,
+}
 
 #[derive(Debug, Parser)]
 #[command(name = "pulsegw", about = "PulseGW — high-performance API Gateway")]
@@ -21,6 +33,9 @@ struct Cli {
     /// Poll config mtime and hot-reload (GitOps). 0 disables.
     #[arg(long, default_value_t = 2)]
     config_watch_secs: u64,
+    /// Process role for control/data plane isolation.
+    #[arg(long, value_enum, default_value_t = Role::All)]
+    role: Role,
 }
 
 fn file_mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {
@@ -78,9 +93,21 @@ async fn main() -> anyhow::Result<()> {
             config.admin.token = token;
         }
     }
+    if let Ok(addr) = std::env::var("PULSEGW_ADMIN_ADDRESS") {
+        if !addr.trim().is_empty() {
+            info!(%addr, "overriding admin address from PULSEGW_ADMIN_ADDRESS");
+            config.admin.address = addr;
+        }
+    }
 
     let table = build_table(&config)?;
-    let state = AppState::from_gateway(table, &config, Some(cli.config.clone()));
+    let mut state = AppState::from_gateway(table, &config, Some(cli.config.clone()));
+
+    // Control plane must write YAML so data-plane watchers / sidecars pick up Admin CRUD.
+    if matches!(cli.role, Role::Control) {
+        state = state.with_persist_to_disk(true);
+        info!("control role: config disk persist enabled");
+    }
 
     let metrics = install_prometheus_recorder().ok().map(Arc::new);
 
@@ -91,6 +118,7 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("invalid admin address {}", config.admin.address))?;
 
     info!(
+        role = ?cli.role,
         admin = %admin_addr,
         listeners = config.listeners.len(),
         routes = config.routes.len(),
@@ -100,18 +128,36 @@ async fn main() -> anyhow::Result<()> {
         "starting PulseGW"
     );
 
-    spawn_config_watcher(state.clone(), cli.config.clone(), cli.config_watch_secs);
+    let watch_secs = match cli.role {
+        Role::Control => 0, // control owns writes; no need to re-read own file
+        Role::Data | Role::All => cli.config_watch_secs,
+    };
+    spawn_config_watcher(state.clone(), cli.config.clone(), watch_secs);
 
     let listeners = config.listeners.clone();
-    let proxy = ProxyServer::new(state.clone());
     let admin = AdminApp {
         state: state.clone(),
         metrics,
     };
 
-    tokio::select! {
-        res = proxy.serve_listeners(listeners) => res?,
-        res = serve_admin(admin, admin_addr) => res?,
+    match cli.role {
+        Role::All => {
+            let proxy = ProxyServer::new(state.clone());
+            tokio::select! {
+                res = proxy.serve_listeners(listeners) => res?,
+                res = serve_admin(admin, admin_addr, AdminSurface::Full) => res?,
+            }
+        }
+        Role::Data => {
+            let proxy = ProxyServer::new(state.clone());
+            tokio::select! {
+                res = proxy.serve_listeners(listeners) => res?,
+                res = serve_admin(admin, admin_addr, AdminSurface::Observability) => res?,
+            }
+        }
+        Role::Control => {
+            serve_admin(admin, admin_addr, AdminSurface::Full).await?;
+        }
     }
 
     Ok(())
