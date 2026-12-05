@@ -354,6 +354,7 @@ fn routing_table_rejects_duplicate_route() {
         sticky_cookie: None,
         client_cert_file: None,
         client_key_file: None,
+        discovery: None,
     };
     let route = Route {
         id: "r".into(),

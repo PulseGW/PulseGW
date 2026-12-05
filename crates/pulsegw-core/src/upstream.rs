@@ -63,9 +63,36 @@ impl UpstreamNode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryType {
+    #[default]
+    Dns,
+}
+
+/// Optional dynamic peer discovery (DNS A/AAAA). Static `nodes` remain valid as seed.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiscoveryConfig {
+    #[serde(rename = "type", default)]
+    pub kind: DiscoveryType,
+    /// Hostname to resolve (e.g. `api.default.svc.cluster.local`).
+    pub name: String,
+    /// Port applied to each resolved address.
+    pub port: u16,
+    /// How often to re-resolve (milliseconds). Default 5000.
+    #[serde(default = "default_discovery_refresh")]
+    pub refresh_ms: u64,
+}
+
+fn default_discovery_refresh() -> u64 {
+    5_000
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Upstream {
     pub id: UpstreamId,
+    /// Static seed peers. May be empty when `discovery` is set.
+    #[serde(default)]
     pub nodes: Vec<UpstreamNode>,
     #[serde(default)]
     pub scheme: Scheme,
@@ -87,4 +114,7 @@ pub struct Upstream {
     /// Optional client private key PEM for upstream mTLS.
     #[serde(default)]
     pub client_key_file: Option<String>,
+    /// Optional DNS (or future Consul) discovery replacing/extending static nodes.
+    #[serde(default)]
+    pub discovery: Option<DiscoveryConfig>,
 }

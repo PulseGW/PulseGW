@@ -9,7 +9,8 @@ use pulsegw_core::{Consumer, PluginConfig};
 use crate::builtin::{
     AclFactory, AiProxyFactory, ApiKeyAuthFactory, CanaryFactory, CorsFactory, ExtPluginFactory,
     FaultInjectionFactory, IpRestrictionFactory, JwtAuthFactory, KeyAuthFactory, LoggingFactory,
-    ProxyRewriteFactory, RateLimitFactory, RequestIdFactory, ResponseCacheFactory, RetryFactory,
+    OidcAuthFactory, ProxyRewriteFactory, RateLimitFactory, RequestIdFactory, ResponseCacheFactory,
+    RetryFactory,
 };
 use crate::error::{PluginError, PluginResult};
 use crate::ext::{LuaPluginFactory, WasmPluginFactory};
@@ -39,6 +40,7 @@ impl PluginRegistry {
     pub fn with_consumers(consumers: Arc<ArcSwap<HashMap<String, Consumer>>>) -> Self {
         let mut reg = Self::default();
         reg.register(Arc::new(JwtAuthFactory));
+        reg.register(Arc::new(OidcAuthFactory));
         reg.register(Arc::new(ApiKeyAuthFactory));
         reg.register(Arc::new(KeyAuthFactory {
             consumers: Arc::clone(&consumers),

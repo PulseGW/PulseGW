@@ -28,3 +28,25 @@ TLS listeners may set `client_ca_file` to require client certs (mTLS). Upstreams
   - `data`: proxy + observability Admin (`/admin/health`, `/admin/metrics`, read-only lists) + config watch
   - `control`: full Admin API with disk persist forced; no proxy (pair with `data` via shared config volume)
 - Override bind with `PULSEGW_ADMIN_ADDRESS` (useful for sidecar: data `:9180`, control `:9181`).
+
+## Upstream discovery
+
+Static `nodes` remain the default. Set `discovery` for DNS A/AAAA refresh:
+
+```yaml
+upstreams:
+  - id: api
+    discovery:
+      type: dns
+      name: api.default.svc.cluster.local
+      port: 80
+      refresh_ms: 5000
+    nodes: []   # filled by discovery; seed nodes optional
+```
+
+Discovered peers merge into the routing table (health/circuit state preserved for stable `host:port`).
+
+## OIDC
+
+- **API resource server:** `jwt-auth` with `oidc_discovery_url` / `jwks_url` + `issuer` / `audience`.
+- **Browser SSO:** `oidc-auth` (authorization code + PKCE, signed session cookie). Register the plugin `callback_path` (default `/_pulsegw/oidc/callback`) on a matching route.
