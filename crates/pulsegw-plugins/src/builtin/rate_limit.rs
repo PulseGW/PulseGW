@@ -184,8 +184,17 @@ impl Plugin for RateLimitPlugin {
                 StatusCode::TOO_MANY_REQUESTS,
                 r#"{"error":"rate limit exceeded"}"#,
             );
-            resp.headers_mut().insert(
+            let headers = resp.headers_mut();
+            headers.insert(
                 http::header::RETRY_AFTER,
+                http::HeaderValue::from_static("1"),
+            );
+            headers.insert(
+                "X-RateLimit-Remaining",
+                http::HeaderValue::from_static("0"),
+            );
+            headers.insert(
+                "X-RateLimit-Reset",
                 http::HeaderValue::from_static("1"),
             );
             Ok(PluginAction::ShortCircuit(resp))

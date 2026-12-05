@@ -4,7 +4,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use pulsegw_core::{AdminRole, Tenant, TenantMember};
+use pulsegw_core::{AdminRole, Tenant, TenantMember, TenantQuota};
 use serde::Deserialize;
 
 use crate::audit::with_audit_header;
@@ -64,6 +64,8 @@ pub struct UpsertTenantBody {
     pub labels: std::collections::HashMap<String, String>,
     #[serde(default)]
     pub members: Vec<TenantMember>,
+    #[serde(default)]
+    pub quotas: Option<TenantQuota>,
 }
 
 pub async fn upsert_tenant(
@@ -101,6 +103,12 @@ pub async fn upsert_tenant(
         .map(|v| v.payload)
         .unwrap_or_else(|| state.app.current_gateway_config());
 
+    let existing_quotas = authored
+        .tenants
+        .iter()
+        .find(|t| t.id == id)
+        .map(|t| t.quotas.clone())
+        .unwrap_or_default();
     let tenant = Tenant {
         id: id.clone(),
         display_name: if body.display_name.trim().is_empty() {
@@ -110,6 +118,7 @@ pub async fn upsert_tenant(
         },
         labels: body.labels,
         members: body.members,
+        quotas: body.quotas.unwrap_or(existing_quotas),
     };
 
     if let Some(pos) = authored.tenants.iter().position(|t| t.id == id) {
@@ -254,6 +263,86 @@ pub async fn put_tenant_members(
         &principal,
         "tenant.members.put",
         Some(&format!("update members for {id}")),
+    ) {
+        Ok((version, audit_id)) => {
+            let mut resp = (StatusCode::OK, Json(out)).into_response();
+            resp = with_audit_header(resp, &audit_id);
+            with_config_version_header(resp, version)
+        }
+        Err(resp) => resp,
+    }
+}
+
+pub async fn get_tenant_quotas(
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    Path(id): Path<String>,
+) -> Result<Json<TenantQuota>, Response> {
+    let all = state.app.tenants.load();
+    let Some(tenant) = all.iter().find(|t| t.id == id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":"tenant not found"})),
+        )
+            .into_response());
+    };
+    if principal.role != AdminRole::Superadmin
+        && !principal.tenants.iter().any(|t| t == &id)
+    {
+        return Err(crate::tenancy::forbid_tenant());
+    }
+    Ok(Json(tenant.quotas.clone()))
+}
+
+pub async fn put_tenant_quotas(
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(quotas): Json<TenantQuota>,
+) -> Response {
+    if principal.role < AdminRole::Admin {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "forbidden",
+                "required_role": "admin",
+            })),
+        )
+            .into_response();
+    }
+    if principal.role != AdminRole::Superadmin
+        && !principal.tenants.iter().any(|t| t == &id)
+    {
+        return crate::tenancy::forbid_tenant();
+    }
+    if let Err(resp) = store::check_if_match(&headers, &state.store) {
+        return resp;
+    }
+
+    let _guard = state.app.write_lock.lock().await;
+    let mut authored = state
+        .store
+        .get(state.store.current_version())
+        .map(|v| v.payload)
+        .unwrap_or_else(|| state.app.current_gateway_config());
+
+    let Some(tenant) = authored.tenants.iter_mut().find(|t| t.id == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":"tenant not found"})),
+        )
+            .into_response();
+    };
+    tenant.quotas = quotas.clone();
+    let out = quotas;
+
+    match crate::config_api::apply_gateway_config(
+        &state,
+        &authored,
+        &principal,
+        "tenant.quotas.put",
+        Some(&format!("update quotas for {id}")),
     ) {
         Ok((version, audit_id)) => {
             let mut resp = (StatusCode::OK, Json(out)).into_response();

@@ -3,6 +3,7 @@
 mod audit;
 mod auth;
 mod config_api;
+mod consumers_api;
 mod handlers;
 mod principal;
 mod rbac;

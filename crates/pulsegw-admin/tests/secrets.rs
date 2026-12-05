@@ -65,7 +65,8 @@ discovery: None,
             username: "alice".into(),
             api_key: "env:PULSEGW_SECRET_ITEST_KEY".into(),
             labels: Default::default(),
-        tenant: None,
+            tenant: None,
+            keys: vec![],
         }],
     };
     let table = RoutingTable::build(&cfg).unwrap();

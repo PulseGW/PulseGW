@@ -29,8 +29,10 @@ use crate::secrets_api::{
 };
 use crate::store::VersionedConfigStore;
 use crate::surface::AdminSurface;
+use crate::consumers_api::{create_consumer_key, revoke_consumer_key, rotate_consumer_key};
 use crate::tenants_api::{
-    delete_tenant, get_tenant, list_tenants, put_tenant_members, upsert_tenant,
+    delete_tenant, get_tenant, get_tenant_quotas, list_tenants, put_tenant_members,
+    put_tenant_quotas, upsert_tenant,
 };
 use pulsegw_config::SecretRegistry;
 
@@ -141,6 +143,10 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
                 axum::routing::put(put_tenant_members),
             )
             .route(
+                "/admin/tenants/{id}/quotas",
+                get(get_tenant_quotas).put(put_tenant_quotas),
+            )
+            .route(
                 "/admin/secrets/bindings",
                 axum::routing::post(upsert_secret_binding),
             )
@@ -183,6 +189,18 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
                 axum::routing::put(upsert_consumer_path).delete(delete_consumer),
             )
             .route(
+                "/admin/consumers/{username}/keys",
+                axum::routing::post(create_consumer_key),
+            )
+            .route(
+                "/admin/consumers/{username}/keys/{key_id}/revoke",
+                axum::routing::post(revoke_consumer_key),
+            )
+            .route(
+                "/admin/consumers/{username}/keys/{key_id}/rotate",
+                axum::routing::post(rotate_consumer_key),
+            )
+            .route(
                 "/admin/plugins/wasm",
                 axum::routing::post(register_wasm_stub),
             );
@@ -190,6 +208,10 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
         router = router
             .route("/admin/tenants", get(list_tenants))
             .route("/admin/tenants/{id}", get(get_tenant))
+            .route(
+                "/admin/tenants/{id}/quotas",
+                get(get_tenant_quotas),
+            )
             .route("/admin/routes", get(list_routes))
             .route("/admin/routes/{id}", get(get_route))
             .route("/admin/upstreams", get(list_upstreams))

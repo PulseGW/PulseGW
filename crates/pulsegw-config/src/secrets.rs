@@ -362,6 +362,11 @@ pub fn redact_consumer(consumer: &Consumer) -> Consumer {
     if !c.api_key.is_empty() {
         c.api_key = REDACTED.into();
     }
+    for key in &mut c.keys {
+        if !key.key_hash.is_empty() {
+            key.key_hash = REDACTED.into();
+        }
+    }
     c
 }
 

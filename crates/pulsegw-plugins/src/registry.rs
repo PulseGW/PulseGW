@@ -4,13 +4,13 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
-use pulsegw_core::{Consumer, PluginConfig};
+use pulsegw_core::{Consumer, PluginConfig, Tenant};
 
 use crate::builtin::{
     AclFactory, AiProxyFactory, ApiKeyAuthFactory, CanaryFactory, CorsFactory, ExtPluginFactory,
     FaultInjectionFactory, IpRestrictionFactory, JwtAuthFactory, KeyAuthFactory, LoggingFactory,
-    OidcAuthFactory, ProxyRewriteFactory, RateLimitFactory, RequestIdFactory, ResponseCacheFactory,
-    RetryFactory,
+    OidcAuthFactory, ProxyRewriteFactory, QuotaFactory, QuotaRuntime, RateLimitFactory,
+    RequestIdFactory, ResponseCacheFactory, RetryFactory,
 };
 use crate::error::{PluginError, PluginResult};
 use crate::ext::{LuaPluginFactory, WasmPluginFactory};
@@ -34,10 +34,20 @@ fn fingerprint(configs: &[PluginConfig]) -> u64 {
 
 impl PluginRegistry {
     pub fn with_builtins() -> Self {
-        Self::with_consumers(Arc::new(ArcSwap::from_pointee(HashMap::new())))
+        Self::with_directories(
+            Arc::new(ArcSwap::from_pointee(HashMap::new())),
+            Arc::new(ArcSwap::from_pointee(Vec::new())),
+        )
     }
 
     pub fn with_consumers(consumers: Arc<ArcSwap<HashMap<String, Consumer>>>) -> Self {
+        Self::with_directories(consumers, Arc::new(ArcSwap::from_pointee(Vec::new())))
+    }
+
+    pub fn with_directories(
+        consumers: Arc<ArcSwap<HashMap<String, Consumer>>>,
+        tenants: Arc<ArcSwap<Vec<Tenant>>>,
+    ) -> Self {
         let mut reg = Self::default();
         reg.register(Arc::new(JwtAuthFactory));
         reg.register(Arc::new(OidcAuthFactory));
@@ -47,6 +57,10 @@ impl PluginRegistry {
         }));
         reg.register(Arc::new(AclFactory));
         reg.register(Arc::new(RateLimitFactory));
+        reg.register(Arc::new(QuotaFactory {
+            tenants,
+            runtime: Arc::new(QuotaRuntime::new()),
+        }));
         reg.register(Arc::new(CorsFactory));
         reg.register(Arc::new(LoggingFactory));
         reg.register(Arc::new(ProxyRewriteFactory));

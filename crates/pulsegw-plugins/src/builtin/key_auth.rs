@@ -54,7 +54,8 @@ impl Plugin for KeyAuthPlugin {
         }
 
         let directory = self.consumers.load();
-        let Some(consumer) = directory.get(key) else {
+        let hashed = pulsegw_core::api_key_index_token(key);
+        let Some(consumer) = directory.get(key).or_else(|| directory.get(&hashed)) else {
             return Ok(PluginAction::ShortCircuit(json_response(
                 StatusCode::UNAUTHORIZED,
                 r#"{"error":"invalid api key"}"#,
@@ -62,6 +63,9 @@ impl Plugin for KeyAuthPlugin {
         };
 
         ctx.set_ext("consumer", consumer.username.clone());
+        if let Some(tenant) = consumer.tenant.as_ref() {
+            ctx.set_ext("consumer_tenant", tenant.clone());
+        }
         ctx.set_ext("api_key", key);
         Ok(PluginAction::Continue)
     }

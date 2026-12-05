@@ -45,7 +45,10 @@ pub struct ProxyServer {
 
 impl ProxyServer {
     pub fn new(state: AppState) -> Self {
-        let plugins = PluginRegistry::with_consumers(Arc::clone(&state.consumers));
+        let plugins = PluginRegistry::with_directories(
+            Arc::clone(&state.consumers),
+            Arc::clone(&state.tenants),
+        );
         let connect_timeout = Duration::from_millis(5_000);
         Self {
             state,

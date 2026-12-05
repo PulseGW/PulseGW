@@ -314,6 +314,7 @@ mod tests {
             plugins: vec![],
             priority: 0,
             timeout: None,
+            tenant: None,
         })
     }
 

@@ -184,6 +184,37 @@ pub fn builtin_plugin_catalog() -> Vec<PluginSchema> {
             }),
         },
         PluginSchema {
+            name: "quota".into(),
+            description: "Tenant / consumer / route soft quotas (QPS, concurrent, monthly)".into(),
+            fields: vec![
+                field_opts(
+                    "key_by",
+                    FieldType::String,
+                    "Key by",
+                    false,
+                    Some(json!("tenant")),
+                    &["tenant", "consumer", "route"],
+                ),
+                field("qps", FieldType::Number, "QPS override", false, None),
+                field("concurrent", FieldType::Number, "Concurrent override", false, None),
+                field(
+                    "monthly_requests",
+                    FieldType::Number,
+                    "Monthly requests override",
+                    false,
+                    None,
+                ),
+                field(
+                    "ai_tokens_per_day",
+                    FieldType::Number,
+                    "AI tokens / day override",
+                    false,
+                    None,
+                ),
+            ],
+            default_config: json!({ "key_by": "tenant" }),
+        },
+        PluginSchema {
             name: "api-key-auth".into(),
             description: "Static API keys in plugin config".into(),
             fields: vec![

@@ -16,6 +16,7 @@
 - [Versioned config store](./config-store.md)
 - [Secrets](./secrets.md)
 - [Multi-tenancy](./tenancy.md)
+- [Quotas & consumer keys](./quotas.md)
 - [Service discovery](./discovery.md)
 - [Operations](./operations.md)
 

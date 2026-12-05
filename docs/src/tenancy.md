@@ -28,6 +28,7 @@ routes:
 | GET | `/admin/tenants` | viewer | Membership-filtered |
 | POST/PUT/DELETE | `/admin/tenants…` | superadmin | Workspace CRUD |
 | PUT | `/admin/tenants/{id}/members` | superadmin | Replace members |
+| GET/PUT | `/admin/tenants/{id}/quotas` | viewer / admin | Soft limits — see [Quotas](./quotas.md) |
 | GET | `/admin/routes?tenant=payments` | viewer | Also `X-PulseGW-Tenant` |
 
 `/admin/me` includes `tenants: […]` for UI switchers.

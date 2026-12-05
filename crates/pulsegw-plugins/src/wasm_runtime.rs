@@ -369,6 +369,7 @@ mod tests {
             plugins: vec![],
             priority: 0,
             timeout: None,
+            tenant: None,
         }));
         let action = plugin.on_request(&mut ctx, &mut req).await.unwrap();
         match action {

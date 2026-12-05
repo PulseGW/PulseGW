@@ -23,6 +23,9 @@ pub fn required_role(method: &Method, path: &str) -> AdminRole {
             AdminRole::Admin
         }
         Method::DELETE if path.starts_with("/admin/secrets/") => AdminRole::Admin,
+        Method::PUT if path.starts_with("/admin/tenants/") && path.ends_with("/quotas") => {
+            AdminRole::Admin
+        }
         Method::POST | Method::PUT | Method::DELETE | Method::PATCH => AdminRole::Operator,
         _ => AdminRole::Admin,
     }

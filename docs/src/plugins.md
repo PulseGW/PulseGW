@@ -8,7 +8,8 @@ Attach plugins on routes (`plugins: [{ name, enabled, config }]`). Chains are bu
 |------|------|
 | `logging` | Access log |
 | `cors` | CORS |
-| `rate-limit` | RPS / burst (`key_by: global\|consumer`); Redis via `redis_url` or `PULSEGW_REDIS_URL` (lazy connect) |
+| `rate-limit` | RPS / burst (`key_by: global\|consumer`); Redis via `redis_url` or `PULSEGW_REDIS_URL` (lazy connect); 429 + `X-RateLimit-*` |
+| `quota` | Soft QPS / concurrent / monthly / AI-token caps (`key_by: tenant\|consumer\|route`); uses tenant `quotas` when `key_by: tenant` |
 | `api-key-auth` | Static API keys |
 | `key-auth` | Consumer directory keys |
 | `acl` | Consumer allow/deny |
@@ -80,6 +81,6 @@ config:
 
 1. `cors` / `request-id` early  
 2. Auth (`api-key-auth`, `jwt-auth`, `oidc-auth`) before business plugins  
-3. `rate-limit` after identity plugins if `key_by: consumer`  
+3. `rate-limit` / `quota` after identity plugins if keyed by consumer  
 4. `proxy-rewrite` before upstream-sensitive logic  
 5. `logging` anywhere (often first or last)

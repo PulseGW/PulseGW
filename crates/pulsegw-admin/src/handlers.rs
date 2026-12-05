@@ -46,7 +46,7 @@ pub async fn health(
         status: "ok",
         routes: table.routes.len(),
         upstreams: table.upstreams.len(),
-        consumers: state.app.consumers.load().len(),
+        consumers: pulsegw_core::consumers_unique(&state.app.consumers.load()).len(),
         persist_to_disk: state.app.persist_to_disk,
         writable: surface == AdminSurface::Full,
         surface: match surface {
@@ -531,7 +531,11 @@ pub async fn list_consumers(
     Query(query): Query<TenantQuery>,
 ) -> Json<Vec<Consumer>> {
     let filter = active_tenant_filter(&headers, &query);
-    let consumers: Vec<Consumer> = state.app.consumers.load().values().cloned().collect();
+    let consumers = state
+        .store
+        .get(state.store.current_version())
+        .map(|v| v.payload.consumers)
+        .unwrap_or_else(|| pulsegw_core::consumers_unique(&state.app.consumers.load()));
     let mut consumers = filter_by_tenant_read(&principal, filter.as_deref(), consumers, |c| {
         c.tenant.as_deref()
     });
@@ -543,12 +547,12 @@ pub async fn upsert_consumer(
     State(state): State<AdminAppState>,
     Extension(principal): Extension<AdminPrincipal>,
     headers: HeaderMap,
-    Json(consumer): Json<Consumer>,
+    Json(mut consumer): Json<Consumer>,
 ) -> Response {
-    if consumer.username.trim().is_empty() || consumer.api_key.trim().is_empty() {
+    if consumer.username.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"username and api_key are required"})),
+            Json(serde_json::json!({"error":"username is required"})),
         )
             .into_response();
     }
@@ -559,7 +563,24 @@ pub async fn upsert_consumer(
         return resp;
     }
     let _guard = state.app.write_lock.lock().await;
-    let mut consumers: Vec<Consumer> = state.app.consumers.load().values().cloned().collect();
+    let mut consumers = state
+        .store
+        .get(state.store.current_version())
+        .map(|v| v.payload.consumers)
+        .unwrap_or_else(|| pulsegw_core::consumers_unique(&state.app.consumers.load()));
+    if let Some(existing) = consumers
+        .iter()
+        .find(|c| c.username == consumer.username)
+        .cloned()
+    {
+        // Preserve hashed keys; ignore redacted legacy api_key from UI.
+        if consumer.api_key.trim().is_empty() || consumer.api_key == "***" {
+            consumer.api_key = existing.api_key;
+        }
+        if consumer.keys.is_empty() {
+            consumer.keys = existing.keys;
+        }
+    }
     if let Some(pos) = consumers
         .iter()
         .position(|c| c.username == consumer.username)
@@ -596,7 +617,11 @@ pub async fn delete_consumer(
         return resp;
     }
     let _guard = state.app.write_lock.lock().await;
-    let mut consumers: Vec<Consumer> = state.app.consumers.load().values().cloned().collect();
+    let mut consumers = state
+        .store
+        .get(state.store.current_version())
+        .map(|v| v.payload.consumers)
+        .unwrap_or_else(|| pulsegw_core::consumers_unique(&state.app.consumers.load()));
     let Some(existing) = consumers.iter().find(|c| c.username == username) else {
         return (
             StatusCode::NOT_FOUND,

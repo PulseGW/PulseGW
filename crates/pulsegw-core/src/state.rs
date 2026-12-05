@@ -313,13 +313,33 @@ impl RoutingTable {
     }
 }
 
-/// Build api_key → Consumer index for `key-auth`.
+/// Build plaintext / hashed-key → Consumer index for `key-auth`.
 pub fn consumer_key_index(consumers: &[Consumer]) -> HashMap<String, Consumer> {
     let mut map = HashMap::new();
     for c in consumers {
-        map.insert(c.api_key.clone(), c.clone());
+        if !c.api_key.is_empty() && c.api_key != "***" {
+            map.insert(c.api_key.clone(), c.clone());
+        }
+        for key in &c.keys {
+            if key.is_active() && !key.key_hash.is_empty() {
+                map.insert(format!("sha256:{}", key.key_hash), c.clone());
+            }
+        }
     }
     map
+}
+
+/// Deduplicate the key index back to one consumer per username.
+pub fn consumers_unique(map: &HashMap<String, Consumer>) -> Vec<Consumer> {
+    let mut by_user: HashMap<String, Consumer> = HashMap::new();
+    for c in map.values() {
+        by_user
+            .entry(c.username.clone())
+            .or_insert_with(|| c.clone());
+    }
+    let mut out: Vec<_> = by_user.into_values().collect();
+    out.sort_by(|a, b| a.username.cmp(&b.username));
+    out
 }
 
 fn normalize_uri(uri: &str) -> String {
@@ -438,7 +458,7 @@ impl AppState {
     pub fn current_gateway_config(&self) -> GatewayConfig {
         let table = self.load_table();
         let (routes, upstreams) = table.to_config_routes_upstreams();
-        let consumers: Vec<Consumer> = self.consumers.load().values().cloned().collect();
+        let consumers = consumers_unique(&self.consumers.load());
         GatewayConfig {
             listeners: (**self.listeners.load()).clone(),
             admin: (**self.admin_config.load()).clone(),

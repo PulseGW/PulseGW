@@ -19,6 +19,32 @@ fn default_member_role() -> AdminRole {
     AdminRole::Operator
 }
 
+/// Soft limits enforced by the `quota` plugin (and Admin APIs).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TenantQuota {
+    /// Requests per second (token bucket).
+    #[serde(default)]
+    pub qps: Option<u32>,
+    /// Max in-flight requests.
+    #[serde(default)]
+    pub concurrent: Option<u32>,
+    /// Soft cap for the UTC calendar month.
+    #[serde(default)]
+    pub monthly_requests: Option<u64>,
+    /// Soft cap for AI tokens per UTC day (when plugin observes token usage).
+    #[serde(default)]
+    pub ai_tokens_per_day: Option<u64>,
+}
+
+impl TenantQuota {
+    pub fn is_empty(&self) -> bool {
+        self.qps.is_none()
+            && self.concurrent.is_none()
+            && self.monthly_requests.is_none()
+            && self.ai_tokens_per_day.is_none()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Tenant {
     pub id: TenantId,
@@ -28,6 +54,8 @@ pub struct Tenant {
     pub labels: std::collections::HashMap<String, String>,
     #[serde(default)]
     pub members: Vec<TenantMember>,
+    #[serde(default)]
+    pub quotas: TenantQuota,
 }
 
 impl Tenant {

@@ -41,8 +41,14 @@ Bearer token = YAML `admin.token` or `PULSEGW_ADMIN_TOKEN`, **or** (when configu
 | GET/PUT/DELETE | `/admin/upstreams/{id}` | CRUD |
 | GET | `/admin/upstreams/{id}/peers` | Live peer health / circuit / conns |
 | POST | `/admin/config/reload` | Reload YAML from disk |
+| GET/POST | `/admin/tenants` | List / upsert workspaces |
+| GET/PUT/DELETE | `/admin/tenants/{id}` | Tenant CRUD |
+| GET/PUT | `/admin/tenants/{id}/quotas` | Soft quotas (PUT = admin) |
 | GET/POST | `/admin/consumers` | List / upsert |
 | PUT/DELETE | `/admin/consumers/{username}` | Upsert / delete |
+| POST | `/admin/consumers/{username}/keys` | Generate hashed API key (plaintext once) |
+| POST | `/admin/consumers/{username}/keys/{key_id}/revoke` | Revoke key |
+| POST | `/admin/consumers/{username}/keys/{key_id}/rotate` | Revoke + issue new |
 | POST | `/admin/plugins/wasm` | Validate WASM module path |
 
 Mutations set `X-PulseGW-Audit-Id` and `X-PulseGW-Config-Version`. Optional request header `If-Match: <version>` → **409** `stale_version` on mismatch. Forbidden → **403** + `X-PulseGW-Required-Role`. Details: [config store](./config-store.md), [RBAC](./rbac.md).
