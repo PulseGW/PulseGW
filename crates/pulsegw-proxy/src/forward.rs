@@ -1,9 +1,12 @@
+use std::fs::File;
+use std::io::BufReader;
 use std::time::Duration;
 
+use anyhow::{anyhow, Context};
 use bytes::Bytes;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Uri};
 use http_body_util::BodyExt;
-use hyper_rustls::HttpsConnector;
+use hyper_rustls::{ConfigBuilderExt, HttpsConnector};
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
@@ -35,23 +38,65 @@ pub fn build_client() -> HttpClient {
 }
 
 pub fn build_client_with_connect_timeout(connect_timeout: Duration) -> HttpClient {
+    build_http_client(connect_timeout, None)
+        .expect("default HTTPS client should build without client identity")
+}
+
+/// Build an HTTP client, optionally presenting a client certificate for upstream mTLS.
+pub fn build_http_client(
+    connect_timeout: Duration,
+    client_identity: Option<(&str, &str)>,
+) -> anyhow::Result<HttpClient> {
     ensure_crypto_provider();
     let mut http = HttpConnector::new();
     http.set_nodelay(true);
     http.set_connect_timeout(Some(connect_timeout));
     http.enforce_http(false);
 
-    let https = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_webpki_roots()
-        .https_or_http()
-        .enable_http1()
-        .enable_http2()
-        .wrap_connector(http);
+    let https = if let Some((cert_path, key_path)) = client_identity {
+        let certs = {
+            let file = File::open(cert_path)
+                .with_context(|| format!("opening upstream client cert {cert_path}"))?;
+            let mut reader = BufReader::new(file);
+            let certs: Vec<_> = rustls_pemfile::certs(&mut reader)
+                .collect::<Result<Vec<_>, _>>()
+                .with_context(|| format!("parsing upstream client cert {cert_path}"))?;
+            if certs.is_empty() {
+                return Err(anyhow!("no certificates found in {cert_path}"));
+            }
+            certs
+        };
+        let key = {
+            let file = File::open(key_path)
+                .with_context(|| format!("opening upstream client key {key_path}"))?;
+            let mut reader = BufReader::new(file);
+            rustls_pemfile::private_key(&mut reader)
+                .context("parsing upstream client key PEM")?
+                .ok_or_else(|| anyhow!("no private key found in {key_path}"))?
+        };
+        let tls = rustls::ClientConfig::builder()
+            .with_webpki_roots()
+            .with_client_auth_cert(certs, key)
+            .context("building rustls ClientConfig with client auth")?;
+        hyper_rustls::HttpsConnectorBuilder::new()
+            .with_tls_config(tls)
+            .https_or_http()
+            .enable_http1()
+            .enable_http2()
+            .wrap_connector(http)
+    } else {
+        hyper_rustls::HttpsConnectorBuilder::new()
+            .with_webpki_roots()
+            .https_or_http()
+            .enable_http1()
+            .enable_http2()
+            .wrap_connector(http)
+    };
 
-    Client::builder(TokioExecutor::new())
+    Ok(Client::builder(TokioExecutor::new())
         .pool_idle_timeout(Duration::from_secs(90))
         .pool_max_idle_per_host(64)
-        .build(https)
+        .build(https))
 }
 
 pub fn strip_hop_by_hop(headers: &mut HeaderMap) {

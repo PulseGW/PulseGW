@@ -57,6 +57,9 @@ pub struct ListenerConfig {
 pub struct TlsConfig {
     pub cert_file: String,
     pub key_file: String,
+    /// Optional client CA PEM. When set, listeners require client certificates (mTLS).
+    #[serde(default)]
+    pub client_ca_file: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

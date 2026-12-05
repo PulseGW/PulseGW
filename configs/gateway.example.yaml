@@ -7,6 +7,8 @@ listeners:
   #   tls:
   #     cert_file: "certs/server.crt"
   #     key_file: "certs/server.key"
+  #     # Require client certificates (mTLS):
+  #     client_ca_file: "certs/client-ca.crt"
   # Raw TCP stream proxy (L4 tunnel to an upstream):
   # - address: "0.0.0.0:9000"
   #   protocol: tcp

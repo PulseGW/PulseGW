@@ -8,6 +8,8 @@ use governor::{
     Quota, RateLimiter,
 };
 use http::{Request, Response, StatusCode};
+use redis::aio::ConnectionManager;
+use redis::AsyncCommands;
 use serde::Deserialize;
 
 use crate::context::ProxyContext;
@@ -16,7 +18,7 @@ use crate::trait_plugin::{BoxBody, Plugin, PluginAction, PluginFactory};
 
 use super::json_response;
 
-/// Future Redis-backed rate limiter interface (Phase 4 boundary).
+/// Distributed rate limiter backend (Redis).
 #[async_trait]
 pub trait DistributedRateLimiter: Send + Sync {
     async fn check(&self, key: &str) -> PluginResult<bool>;
@@ -24,15 +26,21 @@ pub trait DistributedRateLimiter: Send + Sync {
 
 #[derive(Clone, Debug, Deserialize)]
 struct RateLimitConfig {
-    /// Requests per second.
+    /// Requests per second (used to size the fixed window).
     #[serde(default = "default_rps")]
     requests_per_second: u32,
-    /// Burst capacity.
+    /// Burst / max requests allowed in the window.
     #[serde(default = "default_burst")]
     burst: u32,
     /// `global` (default) or `consumer` (per key-auth / api_key identity).
     #[serde(default = "default_key_by")]
     key_by: String,
+    /// Optional Redis URL. Falls back to `PULSEGW_REDIS_URL`.
+    #[serde(default)]
+    redis_url: Option<String>,
+    /// Key prefix in Redis (default `pulsegw:rl`).
+    #[serde(default = "default_prefix")]
+    redis_prefix: String,
 }
 
 fn default_rps() -> u32 {
@@ -47,14 +55,84 @@ fn default_key_by() -> String {
     "global".into()
 }
 
+fn default_prefix() -> String {
+    "pulsegw:rl".into()
+}
+
+fn resolve_redis_url(cfg: &RateLimitConfig) -> Option<String> {
+    cfg.redis_url
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("PULSEGW_REDIS_URL").ok())
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// Fixed-window counter in Redis: at most `limit` hits per 1s bucket.
+pub struct RedisRateLimiter {
+    conn: ConnectionManager,
+    limit: u32,
+    prefix: String,
+}
+
+impl RedisRateLimiter {
+    pub async fn connect(url: &str, limit: u32, prefix: String) -> PluginResult<Self> {
+        let client = redis::Client::open(url).map_err(|e| {
+            PluginError::Config("rate-limit".into(), format!("invalid redis_url: {e}"))
+        })?;
+        let conn = ConnectionManager::new(client).await.map_err(|e| {
+            PluginError::Config("rate-limit".into(), format!("redis connect failed: {e}"))
+        })?;
+        Ok(Self {
+            conn,
+            limit: limit.max(1),
+            prefix,
+        })
+    }
+}
+
+#[async_trait]
+impl DistributedRateLimiter for RedisRateLimiter {
+    async fn check(&self, key: &str) -> PluginResult<bool> {
+        let bucket = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let redis_key = format!("{}:{}:{}", self.prefix, key, bucket);
+        let mut conn = self.conn.clone();
+        let count: u64 = conn.incr(&redis_key, 1u64).await.map_err(|e| {
+            PluginError::Runtime("rate-limit".into(), format!("redis INCR failed: {e}"))
+        })?;
+        if count == 1 {
+            let _: () = conn.expire(&redis_key, 2i64).await.map_err(|e| {
+                PluginError::Runtime("rate-limit".into(), format!("redis EXPIRE failed: {e}"))
+            })?;
+        }
+        Ok(count <= u64::from(self.limit))
+    }
+}
+
 enum LimiterKind {
     Global(RateLimiter<NotKeyed, InMemoryState, DefaultClock>),
     Keyed(RateLimiter<String, DefaultKeyedStateStore<String>, DefaultClock>),
+    Distributed(Arc<dyn DistributedRateLimiter>),
 }
 
 pub struct RateLimitPlugin {
     limiter: LimiterKind,
     key_by: String,
+}
+
+impl RateLimitPlugin {
+    fn identity_key(&self, ctx: &ProxyContext) -> String {
+        if self.key_by == "consumer" {
+            ctx.get_ext("consumer")
+                .or_else(|| ctx.get_ext("api_key"))
+                .unwrap_or("anonymous")
+                .to_string()
+        } else {
+            "global".into()
+        }
+    }
 }
 
 #[async_trait]
@@ -70,17 +148,8 @@ impl Plugin for RateLimitPlugin {
     ) -> PluginResult<PluginAction> {
         let allowed = match &self.limiter {
             LimiterKind::Global(lim) => lim.check().is_ok(),
-            LimiterKind::Keyed(lim) => {
-                let key = if self.key_by == "consumer" {
-                    ctx.get_ext("consumer")
-                        .or_else(|| ctx.get_ext("api_key"))
-                        .unwrap_or("anonymous")
-                        .to_string()
-                } else {
-                    "global".into()
-                };
-                lim.check_key(&key).is_ok()
-            }
+            LimiterKind::Keyed(lim) => lim.check_key(&self.identity_key(ctx)).is_ok(),
+            LimiterKind::Distributed(lim) => lim.check(&self.identity_key(ctx)).await?,
         };
 
         if allowed {
@@ -112,12 +181,31 @@ impl PluginFactory for RateLimitFactory {
                 requests_per_second: default_rps(),
                 burst: default_burst(),
                 key_by: default_key_by(),
+                redis_url: None,
+                redis_prefix: default_prefix(),
             }
         } else {
             serde_json::from_value(config.clone()).map_err(|e| {
                 PluginError::Config("rate-limit".into(), e.to_string())
             })?
         };
+
+        let limit = cfg.burst.max(cfg.requests_per_second).max(1);
+
+        if let Some(url) = resolve_redis_url(&cfg) {
+            let prefix = if cfg.redis_prefix.trim().is_empty() {
+                default_prefix()
+            } else {
+                cfg.redis_prefix.clone()
+            };
+            let limiter = tokio::runtime::Handle::current()
+                .block_on(RedisRateLimiter::connect(&url, limit, prefix))?;
+            return Ok(Arc::new(RateLimitPlugin {
+                limiter: LimiterKind::Distributed(Arc::new(limiter)),
+                key_by: cfg.key_by,
+            }));
+        }
+
         let rps = NonZeroU32::new(cfg.requests_per_second.max(1)).unwrap();
         let burst = NonZeroU32::new(cfg.burst.max(1)).unwrap();
         let quota = Quota::per_second(rps).allow_burst(burst);

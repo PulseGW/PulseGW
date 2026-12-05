@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use http::{header, HeaderValue, Request, Response, StatusCode};
@@ -9,7 +10,7 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
-use pulsegw_core::{AppState, ListenerConfig, ListenerProtocol, PeerPickHint};
+use pulsegw_core::{AppState, ListenerConfig, ListenerProtocol, PeerPickHint, UpstreamRuntime};
 use pulsegw_metrics::{
     record_circuit_open, record_request, record_upstream_error, record_upstream_latency,
 };
@@ -22,8 +23,8 @@ use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 
 use crate::forward::{
-    build_client_with_connect_timeout, error_response, forward_request_with, is_grpc_request,
-    ForwardError, HttpClient,
+    build_client_with_connect_timeout, build_http_client, error_response, forward_request_with,
+    is_grpc_request, ForwardError, HttpClient,
 };
 use crate::health::spawn_health_checkers;
 use crate::stream::serve_tcp_listener;
@@ -34,15 +35,20 @@ use crate::ws::{bridge_upgraded, handshake_upstream_upgrade, is_upgrade_request}
 pub struct ProxyServer {
     state: AppState,
     client: HttpClient,
+    connect_timeout: Duration,
+    mtls_clients: Arc<Mutex<HashMap<String, HttpClient>>>,
     plugins: PluginRegistry,
 }
 
 impl ProxyServer {
     pub fn new(state: AppState) -> Self {
         let plugins = PluginRegistry::with_consumers(Arc::clone(&state.consumers));
+        let connect_timeout = Duration::from_millis(5_000);
         Self {
             state,
-            client: build_client_with_connect_timeout(Duration::from_millis(5_000)),
+            client: build_client_with_connect_timeout(connect_timeout),
+            connect_timeout,
+            mtls_clients: Arc::new(Mutex::new(HashMap::new())),
             plugins,
         }
     }
@@ -53,8 +59,33 @@ impl ProxyServer {
     }
 
     pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
+        self.connect_timeout = connect_timeout;
         self.client = build_client_with_connect_timeout(connect_timeout);
         self
+    }
+
+    fn client_for(&self, upstream: &UpstreamRuntime) -> HttpClient {
+        let Some((cert, key)) = upstream.mtls_client_identity() else {
+            return self.client.clone();
+        };
+        let cache_key = format!("{cert}|{key}");
+        if let Ok(cache) = self.mtls_clients.lock() {
+            if let Some(hit) = cache.get(&cache_key) {
+                return hit.clone();
+            }
+        }
+        match build_http_client(self.connect_timeout, Some((cert, key))) {
+            Ok(client) => {
+                if let Ok(mut cache) = self.mtls_clients.lock() {
+                    cache.insert(cache_key, client.clone());
+                }
+                client
+            }
+            Err(e) => {
+                warn!(error = %e, upstream = %upstream.id, "upstream mTLS client build failed; using default");
+                self.client.clone()
+            }
+        }
     }
 
     pub async fn serve(self, addr: SocketAddr) -> anyhow::Result<()> {
@@ -392,8 +423,9 @@ impl ProxyServer {
                     Request::from_parts(parts.clone(), taken)
                 }
             };
+            let http_client = self.client_for(&upstream);
             let result = forward_request_with(
-                &self.client,
+                &http_client,
                 &upstream,
                 &peer,
                 attempt_req,

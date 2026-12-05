@@ -13,6 +13,8 @@ Client → Listener
 
 Hot-reload uses `arc-swap`: Admin writes rebuild a `RoutingTable` and swap atomically; in-flight requests keep the previous snapshot.
 
-Plugin chains are fingerprint-cached (`chain_for`) so stateful plugins like rate-limit keep process-local state.
+Plugin chains are fingerprint-cached (`chain_for`) so stateful plugins like rate-limit keep process-local state. Set `PULSEGW_REDIS_URL` (or plugin `redis_url`) for distributed rate-limit across replicas.
+
+TLS listeners may set `client_ca_file` to require client certs (mTLS). Upstreams may set `client_cert_file` / `client_key_file` to present a client certificate to backends.
 
 Control plane (Admin API) and data plane share one process; Admin mutations can persist YAML to disk.

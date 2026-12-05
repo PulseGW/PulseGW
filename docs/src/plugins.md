@@ -6,7 +6,7 @@ Built-ins (attach on routes):
 |------|------|
 | `logging` | Access log |
 | `cors` | CORS |
-| `rate-limit` | RPS / burst (`key_by: global\|consumer`) |
+| `rate-limit` | RPS / burst (`key_by: global\|consumer`); optional Redis via `redis_url` or `PULSEGW_REDIS_URL` |
 | `api-key-auth` | Static API keys |
 | `key-auth` | Consumer directory keys |
 | `acl` | Consumer allow/deny |

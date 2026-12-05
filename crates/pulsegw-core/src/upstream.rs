@@ -81,4 +81,10 @@ pub struct Upstream {
     /// Sticky cookie name (defaults to `pulsegw_sticky`).
     #[serde(default)]
     pub sticky_cookie: Option<String>,
+    /// Optional client certificate PEM for upstream mTLS.
+    #[serde(default)]
+    pub client_cert_file: Option<String>,
+    /// Optional client private key PEM for upstream mTLS.
+    #[serde(default)]
+    pub client_key_file: Option<String>,
 }

@@ -27,6 +27,8 @@ pub struct UpstreamRuntime {
     pub timeout: TimeoutConfig,
     pub hash_on: Option<String>,
     pub sticky_cookie: Option<String>,
+    pub client_cert_file: Option<String>,
+    pub client_key_file: Option<String>,
 }
 
 impl UpstreamRuntime {
@@ -52,7 +54,19 @@ impl UpstreamRuntime {
             timeout: TimeoutConfig::default(),
             hash_on: upstream.hash_on.clone(),
             sticky_cookie: upstream.sticky_cookie.clone(),
+            client_cert_file: upstream.client_cert_file.clone(),
+            client_key_file: upstream.client_key_file.clone(),
         })
+    }
+
+    pub fn mtls_client_identity(&self) -> Option<(&str, &str)> {
+        match (
+            self.client_cert_file.as_deref(),
+            self.client_key_file.as_deref(),
+        ) {
+            (Some(c), Some(k)) if !c.is_empty() && !k.is_empty() => Some((c, k)),
+            _ => None,
+        }
     }
 
     /// Pick next eligible peer using configured LB algorithm.
@@ -222,6 +236,8 @@ impl RoutingTable {
                 circuit_breaker: rt.circuit_breaker.clone(),
                 hash_on: rt.hash_on.clone(),
                 sticky_cookie: rt.sticky_cookie.clone(),
+                client_cert_file: rt.client_cert_file.clone(),
+                client_key_file: rt.client_key_file.clone(),
             })
             .collect();
 
@@ -374,6 +390,8 @@ mod tests {
                 circuit_breaker: None,
                 hash_on: None,
                 sticky_cookie: None,
+                client_cert_file: None,
+                client_key_file: None,
             }],
             consumers: vec![],
         }
@@ -423,6 +441,8 @@ mod tests {
             circuit_breaker: None,
             hash_on: None,
             sticky_cookie: None,
+            client_cert_file: None,
+            client_key_file: None,
         };
         let rt = UpstreamRuntime::from_upstream(&up).unwrap();
         let mut counts = [0u32; 2];
@@ -456,6 +476,8 @@ mod tests {
             circuit_breaker: None,
             hash_on: None,
             sticky_cookie: None,
+            client_cert_file: None,
+            client_key_file: None,
         };
         let rt = UpstreamRuntime::from_upstream(&up).unwrap();
         rt.peers[0].acquire();

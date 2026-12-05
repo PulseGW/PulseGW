@@ -7,11 +7,11 @@ use pulsegw_metrics::record_circuit_open;
 use pulsegw_plugins::full_body;
 use tracing::{debug, warn};
 
-use crate::forward::{build_client, HttpClient};
+use crate::forward::{build_client, build_http_client, HttpClient};
 
 /// Spawn active health-check loops for all upstreams that configure them.
 pub fn spawn_health_checkers(state: AppState) {
-    let client = build_client();
+    let default_client = build_client();
     tokio::spawn(async move {
         // Periodically refresh peer list from latest table snapshot.
         loop {
@@ -22,6 +22,17 @@ pub fn spawn_health_checkers(state: AppState) {
 
             for upstream in upstreams {
                 if let Some(ref hc) = upstream.health_check {
+                    let client = match upstream.mtls_client_identity() {
+                        Some((cert, key)) => build_http_client(
+                            Duration::from_millis(5_000),
+                            Some((cert, key)),
+                        )
+                        .unwrap_or_else(|e| {
+                            warn!(error = %e, upstream = %upstream.id, "health mTLS client failed");
+                            default_client.clone()
+                        }),
+                        None => default_client.clone(),
+                    };
                     for peer in &upstream.peers {
                         probe_peer(&client, &upstream, peer, hc.path.as_str(), hc.expected_status)
                             .await;
