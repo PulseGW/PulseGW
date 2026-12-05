@@ -18,25 +18,25 @@ struct JwtConfig {
     /// HS256 shared secret (required unless PEM / JWKS / OIDC discovery set).
     #[serde(default)]
     secret: String,
-    /// PEM-encoded RSA public key for RS256.
+    /// PEM-encoded RSA (RS256) or EC (ES256) public key.
     #[serde(default)]
     public_key_pem: Option<String>,
-    /// JWKS URL — used for RS256 (refreshed; keys selected by `kid`).
+    /// JWKS URL — refreshed; keys selected by `kid` (RSA + EC).
     #[serde(default)]
     jwks_url: Option<String>,
-    /// OIDC discovery document URL; resolves `jwks_uri` (and optionally checks issuer).
+    /// OIDC discovery document URL; resolves `jwks_uri`.
     #[serde(default)]
     oidc_discovery_url: Option<String>,
     /// Required JWT `iss` claim when set.
     #[serde(default)]
     issuer: Option<String>,
-    /// Required JWT `aud` claim when set (string or single audience).
+    /// Required JWT `aud` claim when set.
     #[serde(default)]
     audience: Option<String>,
     /// JWKS cache refresh interval (seconds). Default 300.
     #[serde(default = "default_jwks_refresh")]
     jwks_refresh_secs: u64,
-    /// `HS256` (default) or `RS256`.
+    /// `HS256` (default), `RS256`, `ES256`, or `auto` (JWKS: accept RS256+ES256).
     #[serde(default = "default_alg")]
     algorithm: String,
     #[serde(default = "default_header")]
@@ -88,18 +88,54 @@ struct Jwk {
     #[serde(default)]
     kid: Option<String>,
     #[serde(default)]
+    alg: Option<String>,
+    // RSA
+    #[serde(default)]
     n: Option<String>,
     #[serde(default)]
     e: Option<String>,
+    // EC
+    #[serde(default)]
+    crv: Option<String>,
+    #[serde(default)]
+    x: Option<String>,
+    #[serde(default)]
+    y: Option<String>,
 }
 
 struct JwksCache {
     keys: HashMap<String, DecodingKey>,
-    /// Fallback when token has no `kid` or kid miss after refresh.
     first: Option<DecodingKey>,
     fetched_at: Instant,
     url: String,
     refresh: Duration,
+}
+
+fn jwk_to_decoding_key(jwk: &Jwk) -> PluginResult<Option<DecodingKey>> {
+    match jwk.kty.as_str() {
+        "RSA" if jwk.n.is_some() && jwk.e.is_some() => {
+            let key = DecodingKey::from_rsa_components(
+                jwk.n.as_deref().unwrap(),
+                jwk.e.as_deref().unwrap(),
+            )
+            .map_err(|e| PluginError::Config("jwt-auth".into(), format!("jwks rsa: {e}")))?;
+            Ok(Some(key))
+        }
+        "EC" if jwk.x.is_some() && jwk.y.is_some() => {
+            let crv = jwk.crv.as_deref().unwrap_or("P-256");
+            if crv != "P-256" {
+                // jsonwebtoken ES256 maps to P-256; skip other curves for now.
+                return Ok(None);
+            }
+            let key = DecodingKey::from_ec_components(
+                jwk.x.as_deref().unwrap(),
+                jwk.y.as_deref().unwrap(),
+            )
+            .map_err(|e| PluginError::Config("jwt-auth".into(), format!("jwks ec: {e}")))?;
+            Ok(Some(key))
+        }
+        _ => Ok(None),
+    }
 }
 
 impl JwksCache {
@@ -119,25 +155,23 @@ impl JwksCache {
 
         let mut keys = HashMap::new();
         let mut first = None;
-        for jwk in jwks.keys {
-            if jwk.kty != "RSA" || jwk.n.is_none() || jwk.e.is_none() {
+        for jwk in &jwks.keys {
+            let Some(key) = jwk_to_decoding_key(jwk)? else {
                 continue;
-            }
-            let key = DecodingKey::from_rsa_components(
-                jwk.n.as_deref().unwrap(),
-                jwk.e.as_deref().unwrap(),
-            )
-            .map_err(|e| PluginError::Config("jwt-auth".into(), format!("jwks rsa: {e}")))?;
+            };
             if first.is_none() {
                 first = Some(key.clone());
             }
-            let kid = jwk.kid.unwrap_or_else(|| format!("kid-{}", keys.len()));
+            let kid = jwk
+                .kid
+                .clone()
+                .unwrap_or_else(|| format!("kid-{}", keys.len()));
             keys.insert(kid, key);
         }
         if first.is_none() {
             return Err(PluginError::Config(
                 "jwt-auth".into(),
-                "no RSA key in JWKS".into(),
+                "no RSA/EC key in JWKS".into(),
             ));
         }
         Ok(Self {
@@ -163,7 +197,6 @@ impl JwksCache {
             if let Some(k) = self.keys.get(kid) {
                 return Ok(k.clone());
             }
-            // Unknown kid — force refresh once.
             *self = Self::fetch(&self.url, self.refresh)?;
             if let Some(k) = self.keys.get(kid) {
                 return Ok(k.clone());
@@ -182,7 +215,7 @@ enum KeySource {
 
 pub struct JwtAuthPlugin {
     key_source: KeySource,
-    algorithm: Algorithm,
+    algorithms: Vec<Algorithm>,
     header: String,
     prefix: String,
     issuer: Option<String>,
@@ -219,6 +252,11 @@ impl Plugin for JwtAuthPlugin {
             )));
         }
 
+        let header_alg = decode_header(token).ok().and_then(|h| match h.alg {
+            Algorithm::HS256 | Algorithm::RS256 | Algorithm::ES256 => Some(h.alg),
+            _ => None,
+        });
+
         let decoding_key = match &self.key_source {
             KeySource::Static(k) => k.clone(),
             KeySource::Jwks(lock) => {
@@ -238,7 +276,16 @@ impl Plugin for JwtAuthPlugin {
             }
         };
 
-        let mut validation = Validation::new(self.algorithm);
+        let alg = header_alg.unwrap_or(self.algorithms[0]);
+        if !self.algorithms.contains(&alg) {
+            return Ok(PluginAction::ShortCircuit(json_response(
+                StatusCode::UNAUTHORIZED,
+                r#"{"error":"unsupported jwt alg"}"#,
+            )));
+        }
+
+        let mut validation = Validation::new(alg);
+        validation.algorithms = self.algorithms.clone();
         validation.validate_exp = true;
         if let Some(ref iss) = self.issuer {
             validation.set_issuer(&[iss]);
@@ -276,7 +323,7 @@ fn resolve_jwks_url(cfg: &JwtConfig) -> PluginResult<(String, Option<String>)> {
         .ok_or_else(|| {
             PluginError::Config(
                 "jwt-auth".into(),
-                "RS256 requires public_key_pem, jwks_url, or oidc_discovery_url".into(),
+                "asymmetric JWT requires public_key_pem, jwks_url, or oidc_discovery_url".into(),
             )
         })?;
 
@@ -299,6 +346,20 @@ fn resolve_jwks_url(cfg: &JwtConfig) -> PluginResult<(String, Option<String>)> {
     Ok((doc.jwks_uri, issuer))
 }
 
+fn parse_algorithms(name: &str, jwks_mode: bool) -> PluginResult<Vec<Algorithm>> {
+    match name.to_ascii_uppercase().as_str() {
+        "HS256" | "" if !jwks_mode => Ok(vec![Algorithm::HS256]),
+        "RS256" => Ok(vec![Algorithm::RS256]),
+        "ES256" => Ok(vec![Algorithm::ES256]),
+        "AUTO" | "" if jwks_mode => Ok(vec![Algorithm::RS256, Algorithm::ES256]),
+        "AUTO" => Ok(vec![Algorithm::RS256, Algorithm::ES256]),
+        other => Err(PluginError::Config(
+            "jwt-auth".into(),
+            format!("unsupported algorithm: {other}"),
+        )),
+    }
+}
+
 pub struct JwtAuthFactory;
 
 impl PluginFactory for JwtAuthFactory {
@@ -311,56 +372,66 @@ impl PluginFactory for JwtAuthFactory {
             PluginError::Config("jwt-auth".into(), e.to_string())
         })?;
 
-        let algorithm = match cfg.algorithm.to_ascii_uppercase().as_str() {
-            "RS256" => Algorithm::RS256,
-            "HS256" | "" => Algorithm::HS256,
-            other => {
-                return Err(PluginError::Config(
-                    "jwt-auth".into(),
-                    format!("unsupported algorithm: {other}"),
-                ));
-            }
-        };
+        let wants_jwks = cfg.jwks_url.as_deref().is_some_and(|s| !s.is_empty())
+            || cfg
+                .oidc_discovery_url
+                .as_deref()
+                .is_some_and(|s| !s.is_empty());
+        let has_pem = cfg
+            .public_key_pem
+            .as_deref()
+            .is_some_and(|s| !s.is_empty());
+
+        let alg_name = cfg.algorithm.to_ascii_uppercase();
+        let is_hs = matches!(alg_name.as_str(), "HS256" | "") && !wants_jwks && !has_pem;
 
         let mut issuer = cfg.issuer.clone();
         let audience = cfg.audience.clone();
 
-        let key_source = match algorithm {
-            Algorithm::HS256 => {
-                if cfg.secret.is_empty() {
-                    return Err(PluginError::Config(
-                        "jwt-auth".into(),
-                        "secret is required for HS256".into(),
-                    ));
-                }
-                KeySource::Static(DecodingKey::from_secret(cfg.secret.as_bytes()))
-            }
-            Algorithm::RS256 => {
-                if let Some(pem) = cfg.public_key_pem.as_deref().filter(|s| !s.is_empty()) {
-                    KeySource::Static(DecodingKey::from_rsa_pem(pem.as_bytes()).map_err(|e| {
-                        PluginError::Config("jwt-auth".into(), format!("public_key_pem: {e}"))
-                    })?)
-                } else {
-                    let (jwks_url, discovered_iss) = resolve_jwks_url(&cfg)?;
-                    if issuer.is_none() {
-                        issuer = discovered_iss;
-                    }
-                    let refresh = Duration::from_secs(cfg.jwks_refresh_secs.max(30));
-                    let cache = JwksCache::fetch(&jwks_url, refresh)?;
-                    KeySource::Jwks(RwLock::new(cache))
-                }
-            }
-            _ => {
+        let (key_source, algorithms) = if is_hs {
+            if cfg.secret.is_empty() {
                 return Err(PluginError::Config(
                     "jwt-auth".into(),
-                    "unsupported algorithm".into(),
+                    "secret is required for HS256".into(),
                 ));
             }
+            (
+                KeySource::Static(DecodingKey::from_secret(cfg.secret.as_bytes())),
+                vec![Algorithm::HS256],
+            )
+        } else if has_pem {
+            let pem = cfg.public_key_pem.as_deref().unwrap();
+            let algorithms = parse_algorithms(&cfg.algorithm, false)?;
+            let key = match algorithms[0] {
+                Algorithm::ES256 => DecodingKey::from_ec_pem(pem.as_bytes()).map_err(|e| {
+                    PluginError::Config("jwt-auth".into(), format!("public_key_pem (EC): {e}"))
+                })?,
+                _ => DecodingKey::from_rsa_pem(pem.as_bytes()).map_err(|e| {
+                    PluginError::Config("jwt-auth".into(), format!("public_key_pem (RSA): {e}"))
+                })?,
+            };
+            (KeySource::Static(key), algorithms)
+        } else {
+            let (jwks_url, discovered_iss) = resolve_jwks_url(&cfg)?;
+            if issuer.is_none() {
+                issuer = discovered_iss;
+            }
+            let algorithms = parse_algorithms(
+                if alg_name.is_empty() || alg_name == "HS256" {
+                    "AUTO"
+                } else {
+                    &cfg.algorithm
+                },
+                true,
+            )?;
+            let refresh = Duration::from_secs(cfg.jwks_refresh_secs.max(30));
+            let cache = JwksCache::fetch(&jwks_url, refresh)?;
+            (KeySource::Jwks(RwLock::new(cache)), algorithms)
         };
 
         Ok(Arc::new(JwtAuthPlugin {
             key_source,
-            algorithm,
+            algorithms,
             header: cfg.header,
             prefix: cfg.prefix,
             issuer,

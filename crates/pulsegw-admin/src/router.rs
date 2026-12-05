@@ -12,7 +12,7 @@ use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 use tracing::info;
 
-use crate::auth::require_bearer;
+use crate::auth::{auth_methods, require_bearer};
 use crate::handlers::{
     delete_consumer, delete_route, delete_upstream, get_route, get_upstream, health,
     list_consumers, list_routes, list_upstream_peers, list_upstreams, register_wasm_stub,
@@ -58,6 +58,7 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
 
     let mut router = Router::new()
         .route("/admin/health", get(health))
+        .route("/admin/auth/methods", get(auth_methods))
         .route("/admin/metrics", metrics_route);
 
     if surface == AdminSurface::Full {

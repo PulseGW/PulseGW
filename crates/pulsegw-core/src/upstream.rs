@@ -68,20 +68,33 @@ impl UpstreamNode {
 pub enum DiscoveryType {
     #[default]
     Dns,
+    Consul,
 }
 
-/// Optional dynamic peer discovery (DNS A/AAAA). Static `nodes` remain valid as seed.
+/// Optional dynamic peer discovery (DNS A/AAAA or Consul). Static `nodes` remain valid as seed.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiscoveryConfig {
     #[serde(rename = "type", default)]
     pub kind: DiscoveryType,
-    /// Hostname to resolve (e.g. `api.default.svc.cluster.local`).
+    /// DNS hostname, or Consul service name.
     pub name: String,
-    /// Port applied to each resolved address.
+    /// Port for DNS peers, or fallback when Consul entry has no ServicePort.
     pub port: u16,
     /// How often to re-resolve (milliseconds). Default 5000.
     #[serde(default = "default_discovery_refresh")]
     pub refresh_ms: u64,
+    /// Consul HTTP API base (e.g. `http://127.0.0.1:8500`). Required for `type: consul`.
+    #[serde(default)]
+    pub consul_url: Option<String>,
+    /// Optional Consul datacenter query param.
+    #[serde(default)]
+    pub consul_datacenter: Option<String>,
+    /// Optional Consul service tag filter.
+    #[serde(default)]
+    pub consul_tag: Option<String>,
+    /// Optional Consul ACL token (`X-Consul-Token`).
+    #[serde(default)]
+    pub consul_token: Option<String>,
 }
 
 fn default_discovery_refresh() -> u64 {
