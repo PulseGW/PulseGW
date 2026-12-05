@@ -87,12 +87,11 @@ async fn backup_and_restore_roundtrip() {
         .unwrap();
     assert_eq!(res.status(), 200, "{}", res.text().await.unwrap_or_default());
 
-    let consumers: Vec<serde_json::Value> = auth(client.get(format!("{base}/admin/consumers")))
+    let res = auth(client.get(format!("{base}/admin/consumers")))
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
+    assert_eq!(res.status(), 200, "{}", res.text().await.unwrap_or_default());
+    let consumers: Vec<serde_json::Value> = res.json().await.unwrap();
     assert!(consumers.iter().any(|c| c["username"] == "u1"));
 }

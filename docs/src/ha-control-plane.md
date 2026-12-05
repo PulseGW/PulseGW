@@ -35,7 +35,7 @@ GET  /admin/config/backup
 POST /admin/config/restore   # admin+; body = backup JSON
 ```
 
-Backup includes version history (payloads redacted on export). Restore reloads history and installs the latest snapshot without inventing an extra draft.
+Backup includes full authored version history (**sensitive** — admin+ only). Restore reloads history and installs the latest snapshot.
 
 ## Helm notes
 

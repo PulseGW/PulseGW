@@ -191,20 +191,34 @@ pub struct ConfigBackupEntry {
     pub payload: GatewayConfig,
 }
 
-pub async fn backup_config(State(state): State<AdminAppState>) -> Json<ConfigBackup> {
+pub async fn backup_config(
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+) -> Result<Json<ConfigBackup>, Response> {
+    if principal.role < pulsegw_core::AdminRole::Admin {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "forbidden",
+                "required_role": "admin",
+            })),
+        )
+            .into_response());
+    }
+    // Authored payloads (may include secret refs / tokens) — treat as sensitive.
     let versions = state
         .store
         .export_all()
         .into_iter()
         .map(|v| ConfigBackupEntry {
             meta: v.meta,
-            payload: redact_gateway_config(&v.payload),
+            payload: v.payload,
         })
         .collect();
-    Json(ConfigBackup {
+    Ok(Json(ConfigBackup {
         current: state.store.current_version(),
         versions,
-    })
+    }))
 }
 
 pub async fn restore_config(
