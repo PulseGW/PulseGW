@@ -309,6 +309,7 @@ mod tests {
             id: "r".into(),
             uri: "/".into(),
             methods: vec!["GET".into()],
+            hosts: vec![],
             upstream_id: "u".into(),
             plugins: vec![],
             priority: 0,

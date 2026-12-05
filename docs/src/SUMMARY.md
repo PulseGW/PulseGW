@@ -10,5 +10,6 @@
 - [Lua plugins](./lua.md)
 - [Ext-plugin](./ext-plugin.md)
 - [Kubernetes](./kubernetes.md)
+- [Version matrix](./version-matrix.md)
 - [Observability](./observability.md)
 - [Benchmarks](./benchmarks.md)

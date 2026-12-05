@@ -38,7 +38,7 @@ pub enum ListenerProtocol {
     Tcp,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ListenerConfig {
     pub address: String,
     /// Optional TLS termination for this listener (PEM cert + key paths).
@@ -53,7 +53,7 @@ pub struct ListenerConfig {
     pub upstream_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TlsConfig {
     pub cert_file: String,
     pub key_file: String,
@@ -62,7 +62,7 @@ pub struct TlsConfig {
     pub client_ca_file: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AdminConfig {
     #[serde(default = "default_admin_address")]
     pub address: String,

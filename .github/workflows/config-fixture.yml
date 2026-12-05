@@ -1,0 +1,45 @@
+name: config-fixture
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "configs/**"
+      - "crates/pulsegw-config/**"
+      - "crates/pulsegw-core/**"
+      - ".github/workflows/config-fixture.yml"
+  pull_request:
+    paths:
+      - "configs/**"
+      - "crates/pulsegw-config/**"
+      - "crates/pulsegw-core/**"
+      - ".github/workflows/config-fixture.yml"
+
+jobs:
+  validate-example:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Validate gateway.example.yaml
+        run: |
+          mkdir -p /tmp/pgw_fixture/src
+          cat > /tmp/pgw_fixture/Cargo.toml <<EOF
+          [package]
+          name = "pgw_fixture"
+          version = "0.0.0"
+          edition = "2024"
+          [dependencies]
+          pulsegw-config = { path = "${GITHUB_WORKSPACE}/crates/pulsegw-config" }
+          pulsegw-core = { path = "${GITHUB_WORKSPACE}/crates/pulsegw-core" }
+          EOF
+          cat > /tmp/pgw_fixture/src/main.rs <<'RS'
+          fn main() {
+              let path = std::env::args().nth(1).expect("path");
+              let cfg = pulsegw_config::load_from_file(&path).expect("load");
+              pulsegw_core::RoutingTable::build(&cfg).expect("build");
+              println!("fixture ok routes={} upstreams={}", cfg.routes.len(), cfg.upstreams.len());
+          }
+          RS
+          cargo run --manifest-path /tmp/pgw_fixture/Cargo.toml --quiet -- "${GITHUB_WORKSPACE}/configs/gateway.example.yaml"

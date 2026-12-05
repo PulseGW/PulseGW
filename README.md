@@ -54,6 +54,8 @@ See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) for architecture and phases
 
 Hot-reload uses `arc-swap`: admin writes rebuild a new `RoutingTable` and atomically swap; in-flight requests keep the previous snapshot.
 
+Routes support optional `hosts` (empty = any). Method mismatch returns **405**. Admin disk write-back is off by default (`PULSEGW_PERSIST_CONFIG=1` to enable); prefer GitOps reload. Listener changes require process restart.
+
 ## Benchmarks
 
 See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).

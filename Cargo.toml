@@ -63,6 +63,7 @@ tempfile = "3"
 wasmtime = { version = "28", default-features = false, features = ["cranelift", "runtime", "wat", "std"] }
 mlua = { version = "0.10", default-features = false, features = ["lua54", "vendored", "send"] }
 redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 
 [profile.release]
 lto = true

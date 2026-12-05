@@ -364,6 +364,7 @@ mod tests {
             id: "r".into(),
             uri: "/x".into(),
             methods: vec![],
+            hosts: vec![],
             upstream_id: "u".into(),
             plugins: vec![],
             priority: 0,
