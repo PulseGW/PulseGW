@@ -55,7 +55,6 @@ impl PluginRegistry {
         reg.register(Arc::new(CanaryFactory));
         reg.register(Arc::new(FaultInjectionFactory));
         reg.register(Arc::new(ResponseCacheFactory));
-        // Phase 5 stubs (return 501 at runtime until runtimes are enabled).
         reg.register(Arc::new(WasmPluginFactory));
         reg.register(Arc::new(LuaPluginFactory));
         reg

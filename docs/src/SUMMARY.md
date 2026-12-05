@@ -7,6 +7,7 @@
 - [Admin API](./admin-api.md)
 - [Plugins](./plugins.md)
 - [WASM plugins](./wasm.md)
+- [Lua plugins](./lua.md)
 - [Kubernetes](./kubernetes.md)
 - [Observability](./observability.md)
 - [Benchmarks](./benchmarks.md)

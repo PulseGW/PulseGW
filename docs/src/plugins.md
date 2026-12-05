@@ -20,4 +20,4 @@ Built-ins (attach on routes):
 | `fault-injection` | Artificial delay / abort for chaos testing |
 | `response-cache` | In-memory GET/HEAD response cache (`X-Cache: HIT\|MISS`) |
 | `wasm` | wasmtime guest module |
-| `lua` | Stub (501) |
+| `lua` | mlua sandboxed script (`script` / `script_path`) |
