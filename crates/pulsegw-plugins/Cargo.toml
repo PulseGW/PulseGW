@@ -7,6 +7,7 @@ description = "PulseGW plugin trait, registry, and built-in plugins"
 
 [dependencies]
 pulsegw-core = { workspace = true }
+arc-swap = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
@@ -19,3 +20,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
+wasmtime = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

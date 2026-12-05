@@ -27,6 +27,18 @@ pub enum LbAlgorithm {
     #[default]
     RoundRobin,
     WeightedRoundRobin,
+    LeastConn,
+    ConsistentHash,
+    StickyCookie,
+}
+
+/// Optional LB hints derived from the request / plugins.
+#[derive(Clone, Debug, Default)]
+pub struct PeerPickHint {
+    /// Hash key for consistent_hash (header / cookie / ip).
+    pub hash_key: Option<String>,
+    /// Sticky peer index from cookie.
+    pub sticky_index: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,4 +75,10 @@ pub struct Upstream {
     pub health_check: Option<HealthCheckConfig>,
     #[serde(default)]
     pub circuit_breaker: Option<CircuitBreakerConfig>,
+    /// Header/cookie name used by consistent_hash / sticky_cookie.
+    #[serde(default)]
+    pub hash_on: Option<String>,
+    /// Sticky cookie name (defaults to `pulsegw_sticky`).
+    #[serde(default)]
+    pub sticky_cookie: Option<String>,
 }

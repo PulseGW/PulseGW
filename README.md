@@ -30,11 +30,16 @@ curl http://127.0.0.1:8080/echo/hello
 | `pulsegw-config` | YAML/JSON load + validate |
 | `pulsegw-proxy` | Hyper reverse proxy, LB, health, circuit breaker |
 | `pulsegw-admin` | Axum Admin API |
-| `pulsegw-plugins` | Plugin trait + JWT / API key / rate-limit / CORS / logging |
-| `pulsegw-metrics` | Tracing + Prometheus |
+| `pulsegw-plugins` | Plugin trait + auth, traffic, AI (`ai-proxy`), CORS, logging |
+| `pulsegw-metrics` | Tracing (+ optional OTLP) + Prometheus |
 | `pulsegw` (bin) | Process entrypoint |
 
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` (e.g. `http://localhost:4317`) to export spans via OpenTelemetry.
+
 See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) for architecture and phases.
+
+**Docs (mdBook):** `cd docs && mdbook serve` — source in [`docs/src`](docs/src).  
+**WASM plugins:** [`wasm/`](wasm/).
 
 ## Admin API
 

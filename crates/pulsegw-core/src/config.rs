@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::consumer::Consumer;
 use crate::route::Route;
 use crate::upstream::Upstream;
 
@@ -13,17 +14,29 @@ pub struct GatewayConfig {
     pub routes: Vec<Route>,
     #[serde(default)]
     pub upstreams: Vec<Upstream>,
+    #[serde(default)]
+    pub consumers: Vec<Consumer>,
 }
 
 fn default_listeners() -> Vec<ListenerConfig> {
     vec![ListenerConfig {
         address: "0.0.0.0:8080".into(),
+        tls: None,
     }]
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ListenerConfig {
     pub address: String,
+    /// Optional TLS termination for this listener (PEM cert + key paths).
+    #[serde(default)]
+    pub tls: Option<TlsConfig>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TlsConfig {
+    pub cert_file: String,
+    pub key_file: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

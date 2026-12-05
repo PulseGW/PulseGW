@@ -2,20 +2,21 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::{header, Method, StatusCode};
 use axum::middleware;
 use axum::routing::get;
 use axum::{Json, Router};
 use metrics_exporter_prometheus::PrometheusHandle;
-use pulsegw_core::{AppState, Route, Upstream};
+use pulsegw_core::{AppState, Consumer, Route, Upstream};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 use tracing::info;
 
 use crate::auth::require_bearer;
 use crate::handlers::{
-    delete_route, delete_upstream, get_route, get_upstream, health, list_routes, list_upstreams,
-    register_wasm_stub, upsert_route, upsert_upstream,
+    delete_consumer, delete_route, delete_upstream, get_route, get_upstream, health,
+    list_consumers, list_routes, list_upstreams, register_wasm_stub, upsert_consumer, upsert_route,
+    upsert_upstream,
 };
 
 #[derive(Clone)]
@@ -56,6 +57,14 @@ pub fn build_router(app: AdminApp) -> Router {
             get(get_upstream)
                 .put(upsert_upstream_path)
                 .delete(delete_upstream),
+        )
+        .route(
+            "/admin/consumers",
+            get(list_consumers).post(upsert_consumer),
+        )
+        .route(
+            "/admin/consumers/{username}",
+            axum::routing::put(upsert_consumer_path).delete(delete_consumer),
         )
         .route(
             "/admin/plugins/wasm",
@@ -99,6 +108,15 @@ async fn upsert_upstream_path(
 ) -> Result<(StatusCode, Json<Upstream>), (StatusCode, Json<serde_json::Value>)> {
     upstream.id = id;
     upsert_upstream(State(state), Json(upstream)).await
+}
+
+async fn upsert_consumer_path(
+    State(state): State<AppState>,
+    Path(username): Path<String>,
+    Json(mut consumer): Json<Consumer>,
+) -> Result<(StatusCode, Json<Consumer>), (StatusCode, Json<serde_json::Value>)> {
+    consumer.username = username;
+    upsert_consumer(State(state), Json(consumer)).await
 }
 
 pub async fn serve_admin(app: AdminApp, addr: SocketAddr) -> anyhow::Result<()> {

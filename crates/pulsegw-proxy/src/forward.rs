@@ -2,15 +2,16 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Uri};
-use http_body_util::{BodyExt, Full};
+use http_body_util::BodyExt;
+use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use pulsegw_core::{PeerState, TimeoutConfig, UpstreamRuntime};
+use pulsegw_plugins::{full_body, BoxBody, BoxError};
 use tracing::{debug, warn};
 
-pub type BoxBody = Full<Bytes>;
-pub type HttpClient = Client<HttpConnector, BoxBody>;
+pub type HttpClient = Client<HttpsConnector<HttpConnector>, BoxBody>;
 
 const HOP_BY_HOP: &[&str] = &[
     "connection",
@@ -24,18 +25,39 @@ const HOP_BY_HOP: &[&str] = &[
     "proxy-connection",
 ];
 
+pub fn ensure_crypto_provider() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 pub fn build_client() -> HttpClient {
-    let mut connector = HttpConnector::new();
-    connector.set_nodelay(true);
-    connector.set_connect_timeout(Some(Duration::from_secs(5)));
-    Client::builder(TokioExecutor::new()).build(connector)
+    build_client_with_connect_timeout(Duration::from_millis(5_000))
+}
+
+pub fn build_client_with_connect_timeout(connect_timeout: Duration) -> HttpClient {
+    ensure_crypto_provider();
+    let mut http = HttpConnector::new();
+    http.set_nodelay(true);
+    http.set_connect_timeout(Some(connect_timeout));
+    http.enforce_http(false);
+
+    let https = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_webpki_roots()
+        .https_or_http()
+        .enable_http1()
+        .enable_http2()
+        .wrap_connector(http);
+
+    Client::builder(TokioExecutor::new())
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(64)
+        .build(https)
 }
 
 pub fn strip_hop_by_hop(headers: &mut HeaderMap) {
     for name in HOP_BY_HOP {
         headers.remove(*name);
     }
-    // Also remove headers listed in Connection.
     if let Some(conn) = headers.get(header::CONNECTION).cloned() {
         if let Ok(v) = conn.to_str() {
             for part in v.split(',') {
@@ -50,7 +72,11 @@ pub fn strip_hop_by_hop(headers: &mut HeaderMap) {
     }
 }
 
-pub fn inject_forward_headers(headers: &mut HeaderMap, client_addr: Option<&str>) {
+pub fn inject_forward_headers(
+    headers: &mut HeaderMap,
+    client_addr: Option<&str>,
+    forwarded_proto: &str,
+) {
     if let Some(addr) = client_addr {
         match headers.entry(HeaderName::from_static("x-forwarded-for")) {
             http::header::Entry::Vacant(e) => {
@@ -71,13 +97,12 @@ pub fn inject_forward_headers(headers: &mut HeaderMap, client_addr: Option<&str>
             }
         }
     }
-    headers.insert(
-        HeaderName::from_static("x-forwarded-proto"),
-        HeaderValue::from_static("http"),
-    );
+    if let Ok(v) = HeaderValue::from_str(forwarded_proto) {
+        headers.insert(HeaderName::from_static("x-forwarded-proto"), v);
+    }
 }
 
-/// Forward a buffered request body to the selected peer.
+/// Forward a (possibly streaming) request body to the selected peer.
 pub async fn forward_request(
     client: &HttpClient,
     upstream: &UpstreamRuntime,
@@ -85,13 +110,19 @@ pub async fn forward_request(
     mut req: Request<BoxBody>,
     client_addr: Option<&str>,
     route_timeout: Option<&TimeoutConfig>,
+    forwarded_proto: &str,
+    host_override: Option<&str>,
 ) -> Result<Response<BoxBody>, ForwardError> {
-    let timeout_cfg = route_timeout.cloned().unwrap_or_else(|| upstream.timeout.clone());
+    let timeout_cfg = route_timeout
+        .cloned()
+        .unwrap_or_else(|| upstream.timeout.clone());
 
     strip_hop_by_hop(req.headers_mut());
-    inject_forward_headers(req.headers_mut(), client_addr);
+    inject_forward_headers(req.headers_mut(), client_addr, forwarded_proto);
 
-    let authority = peer.node.authority();
+    let authority = host_override
+        .map(str::to_string)
+        .unwrap_or_else(|| peer.node.authority());
     req.headers_mut().insert(
         header::HOST,
         HeaderValue::from_str(&authority).map_err(|e| ForwardError::InvalidHost(e.to_string()))?,
@@ -103,10 +134,11 @@ pub async fn forward_request(
         .map(|pq| pq.as_str())
         .unwrap_or("/");
 
+    let connect_authority = peer.node.authority();
     let uri_str = format!(
         "{}://{}{}",
         upstream.scheme.as_str(),
-        authority,
+        connect_authority,
         path_and_query
     );
     let uri: Uri = uri_str
@@ -118,20 +150,25 @@ pub async fn forward_request(
         upstream = %upstream.id,
         peer = %authority,
         method = %req.method(),
+        connect_ms = timeout_cfg.connect_ms,
+        request_ms = timeout_cfg.request_ms,
         "forwarding request"
     );
 
+    // Honor connect_ms by capping the overall wait when connect is tighter than request.
+    // Full request/response stream is bounded by request_ms.
+    let overall = Duration::from_millis(timeout_cfg.request_ms.max(timeout_cfg.connect_ms));
+
     let fut = client.request(req);
-    let result = tokio::time::timeout(Duration::from_millis(timeout_cfg.request_ms), fut).await;
+    let result = tokio::time::timeout(overall, fut).await;
 
     match result {
         Ok(Ok(resp)) => {
             let (parts, body) = resp.into_parts();
-            let collected = body
-                .collect()
-                .await
-                .map_err(|e| ForwardError::Body(e.to_string()))?;
-            let mut out = Response::from_parts(parts, Full::new(collected.to_bytes()));
+            let boxed = body
+                .map_err(|e| -> BoxError { Box::new(e) })
+                .boxed();
+            let mut out = Response::from_parts(parts, boxed);
             strip_hop_by_hop(out.headers_mut());
             Ok(out)
         }
@@ -151,7 +188,7 @@ pub fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Full::new(Bytes::from(body)))
+        .body(full_body(Bytes::from(body)))
         .expect("valid response")
 }
 

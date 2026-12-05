@@ -89,6 +89,32 @@ pub fn build_table(config: &GatewayConfig) -> ConfigResult<RoutingTable> {
     Ok(RoutingTable::build(config)?)
 }
 
+/// Atomically write gateway config as YAML (temp sibling → rename).
+pub fn save_to_file(path: impl AsRef<Path>, config: &GatewayConfig) -> ConfigResult<()> {
+    let path = path.as_ref();
+    let path_str = path.display().to_string();
+    let yaml = serde_yaml::to_string(config)?;
+    let tmp_path = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(
+            ".{}.tmp",
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("gateway.yaml")
+        ));
+    fs::write(&tmp_path, yaml.as_bytes()).map_err(|source| ConfigError::Io {
+        path: tmp_path.display().to_string(),
+        source,
+    })?;
+    fs::rename(&tmp_path, path).map_err(|source| ConfigError::Io {
+        path: path_str,
+        source,
+    })?;
+    info!(path = %path.display(), "persisted gateway configuration");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

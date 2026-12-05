@@ -8,7 +8,7 @@ use pulsegw_admin::{serve_admin, AdminApp};
 use pulsegw_config::{build_table, load_from_file};
 use pulsegw_core::AppState;
 use pulsegw_metrics::{init_tracing, install_prometheus_recorder};
-use pulsegw_proxy::ProxyServer;
+use pulsegw_proxy::{ensure_crypto_provider, ProxyServer};
 use tracing::info;
 
 #[derive(Debug, Parser)]
@@ -22,20 +22,23 @@ struct Cli {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     init_tracing("info");
+    ensure_crypto_provider();
     let cli = Cli::parse();
 
-    let config = load_from_file(&cli.config)
+    let mut config = load_from_file(&cli.config)
         .with_context(|| format!("loading config from {}", cli.config.display()))?;
 
+    if let Ok(token) = std::env::var("PULSEGW_ADMIN_TOKEN") {
+        if !token.trim().is_empty() {
+            info!("overriding admin token from PULSEGW_ADMIN_TOKEN");
+            config.admin.token = token;
+        }
+    }
+
     let table = build_table(&config)?;
-    let state = AppState::new(table, config.admin.token.clone());
+    let state = AppState::from_gateway(table, &config, Some(cli.config.clone()));
 
     let metrics = install_prometheus_recorder().ok().map(Arc::new);
-
-    let proxy_addr: SocketAddr = config.listeners[0]
-        .address
-        .parse()
-        .with_context(|| format!("invalid listener address {}", config.listeners[0].address))?;
 
     let admin_addr: SocketAddr = config
         .admin
@@ -44,13 +47,15 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("invalid admin address {}", config.admin.address))?;
 
     info!(
-        proxy = %proxy_addr,
         admin = %admin_addr,
+        listeners = config.listeners.len(),
         routes = config.routes.len(),
         upstreams = config.upstreams.len(),
+        config = %cli.config.display(),
         "starting PulseGW"
     );
 
+    let listeners = config.listeners.clone();
     let proxy = ProxyServer::new(state.clone());
     let admin = AdminApp {
         state: state.clone(),
@@ -58,7 +63,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     tokio::select! {
-        res = proxy.serve(proxy_addr) => res?,
+        res = proxy.serve_listeners(listeners) => res?,
         res = serve_admin(admin, admin_addr) => res?,
     }
 

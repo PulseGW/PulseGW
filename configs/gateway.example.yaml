@@ -1,9 +1,20 @@
 listeners:
   - address: "0.0.0.0:8080"
+  # TLS listener example (uncomment and point at PEM files):
+  # - address: "0.0.0.0:8443"
+  #   tls:
+  #     cert_file: "certs/server.crt"
+  #     key_file: "certs/server.key"
 
 admin:
   address: "127.0.0.1:9180"
   token: "pulsegw-dev-token"
+
+consumers:
+  - username: alice
+    api_key: "alice-key"
+    labels:
+      team: demo
 
 upstreams:
   - id: echo

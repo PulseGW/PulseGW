@@ -1,0 +1,97 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test
+        run: cargo test --workspace
+
+  bench-smoke:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install oha
+        run: cargo install oha --locked
+      - name: Build release binary
+        run: cargo build --release -p pulsegw
+      - name: Start mock upstream
+        run: |
+          python3 - <<'PY' &
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          class H(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  body = f"echo path={self.path}".encode()
+                  self.send_response(200)
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+              def log_message(self, *args):
+                  pass
+          HTTPServer(("127.0.0.1", 9000), H).serve_forever()
+          PY
+          echo $! > /tmp/upstream.pid
+          sleep 1
+      - name: Write smoke config
+        run: |
+          cat > /tmp/gateway-smoke.yaml <<'YAML'
+          listeners:
+            - address: "127.0.0.1:18080"
+          admin:
+            address: "127.0.0.1:19180"
+            token: "ci-token"
+          upstreams:
+            - id: echo
+              nodes:
+                - host: 127.0.0.1
+                  port: 9000
+                  weight: 1
+          routes:
+            - id: echo-route
+              uri: /echo/*
+              methods: [GET]
+              upstream_id: echo
+              priority: 10
+              plugins:
+                - name: logging
+                  enabled: true
+                  config: {}
+          YAML
+      - name: Start PulseGW
+        run: |
+          ./target/release/pulsegw --config /tmp/gateway-smoke.yaml &
+          echo $! > /tmp/pulsegw.pid
+          for i in $(seq 1 30); do
+            if curl -fsS -H "Authorization: Bearer ci-token" http://127.0.0.1:19180/admin/health >/dev/null; then
+              exit 0
+            fi
+            sleep 0.5
+          done
+          echo "gateway failed to become ready" >&2
+          exit 1
+      - name: oha smoke
+        run: |
+          curl -fsS http://127.0.0.1:18080/echo/hello | grep -q "path=/echo/hello"
+          oha -n 200 -c 50 --no-tui http://127.0.0.1:18080/echo/hello | tee /tmp/oha.txt
+          # Accept 100% success (oha text format varies slightly by version).
+          grep -Ei "success rate:[[:space:]]*100(\.0+)?%" /tmp/oha.txt
+      - name: Cleanup
+        if: always()
+        run: |
+          kill $(cat /tmp/pulsegw.pid) 2>/dev/null || true
+          kill $(cat /tmp/upstream.pid) 2>/dev/null || true

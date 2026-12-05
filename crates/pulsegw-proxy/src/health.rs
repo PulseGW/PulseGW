@@ -1,10 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
 use http::{Request, StatusCode};
-use http_body_util::Full;
 use pulsegw_core::{AppState, PeerState, UpstreamRuntime};
+use pulsegw_plugins::full_body;
 use tracing::{debug, warn};
 
 use crate::forward::{build_client, HttpClient};
@@ -61,7 +60,7 @@ async fn probe_peer(
     let req = match Request::builder()
         .method("GET")
         .uri(&uri)
-        .body(Full::new(Bytes::new()))
+        .body(full_body(""))
     {
         Ok(r) => r,
         Err(e) => {
@@ -76,7 +75,8 @@ async fn probe_peer(
 
     match tokio::time::timeout(Duration::from_secs(3), client.request(req)).await {
         Ok(Ok(resp)) => {
-            let ok = resp.status() == StatusCode::from_u16(expected_status).unwrap_or(StatusCode::OK);
+            let ok =
+                resp.status() == StatusCode::from_u16(expected_status).unwrap_or(StatusCode::OK);
             if ok {
                 peer.mark_success(unhealthy, healthy);
                 peer.circuit_on_success(upstream.circuit_breaker.as_ref());

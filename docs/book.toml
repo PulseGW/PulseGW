@@ -1,0 +1,13 @@
+[book]
+title = "PulseGW"
+authors = ["PulseGW contributors"]
+description = "High-performance Rust API Gateway"
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+default-theme = "light"
+git-repository-url = "https://github.com/keremzytn/PulseGW"

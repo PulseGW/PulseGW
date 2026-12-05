@@ -1,0 +1,20 @@
+# Plugins
+
+Built-ins (attach on routes):
+
+| Name | Role |
+|------|------|
+| `logging` | Access log |
+| `cors` | CORS |
+| `rate-limit` | RPS / burst (`key_by: global\|consumer`) |
+| `api-key-auth` | Static API keys |
+| `key-auth` | Consumer directory keys |
+| `acl` | Consumer allow/deny |
+| `jwt-auth` | JWT validation |
+| `proxy-rewrite` | Path/host/header rewrite |
+| `request-id` | Request id propagation |
+| `ip-restriction` | IP allow/deny |
+| `retry` | Upstream retries |
+| `ai-proxy` | LLM model allowlist + token estimate limits |
+| `wasm` | wasmtime guest module |
+| `lua` | Stub (501) |

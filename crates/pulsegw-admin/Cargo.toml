@@ -7,6 +7,8 @@ description = "PulseGW control-plane Admin API (axum)"
 
 [dependencies]
 pulsegw-core = { workspace = true }
+pulsegw-config = { workspace = true }
+pulsegw-plugins = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }

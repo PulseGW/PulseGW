@@ -7,8 +7,8 @@
 
 ## Baseline scenario
 
-1. Start a fast echo upstream (e.g. `npx http-echo-server` or a tiny hyper echo).
-2. Start PulseGW with `configs/gateway.example.yaml` pointed at that upstream.
+1. Start a fast echo upstream on `127.0.0.1:9000`.
+2. Start PulseGW with `configs/gateway.example.yaml`.
 3. Warm up: `oha -z 5s -c 50 http://127.0.0.1:8080/echo/`
 4. Measure:
 
@@ -32,12 +32,16 @@ while true; do
 done
 ```
 
-**Success criteria:** zero connection resets attributable to reload; p99 overhead vs direct upstream &lt; ~1–2 ms on localhost (warm).
+**Success criteria:** zero connection resets attributable to reload; p99 overhead vs direct upstream < ~1–2 ms on localhost (warm).
 
 ## CI
 
+GitHub Actions (`.github/workflows/ci.yml`):
+
+1. `cargo test --workspace`
+2. Release build + 5s `oha` smoke (`Success rate: 100%`)
+
 ```bash
 cargo test --workspace
+cargo build --release -p pulsegw
 ```
-
-Optional nightly job can run a short `oha` smoke against a mock upstream.

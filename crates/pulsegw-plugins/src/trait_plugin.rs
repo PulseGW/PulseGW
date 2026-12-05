@@ -1,12 +1,20 @@
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::{Request, Response};
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 
 use crate::context::ProxyContext;
 use crate::error::PluginResult;
 
-pub type BoxBody = Full<Bytes>;
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub type BoxBody = http_body_util::combinators::BoxBody<Bytes, BoxError>;
+
+/// Buffered body helper for short-circuit / error responses.
+pub fn full_body(data: impl Into<Bytes>) -> BoxBody {
+    Full::new(data.into())
+        .map_err(|infallible| match infallible {})
+        .boxed()
+}
 
 #[derive(Debug)]
 pub enum PluginAction {

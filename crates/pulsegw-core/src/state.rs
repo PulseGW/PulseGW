@@ -1,15 +1,17 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use matchit::Router;
 
-use crate::config::{HealthCheckConfig, TimeoutConfig};
+use crate::config::{AdminConfig, HealthCheckConfig, ListenerConfig, TimeoutConfig};
+use crate::consumer::Consumer;
 use crate::error::{CoreError, CoreResult};
 use crate::peer::PeerState;
 use crate::route::{Route, RouteId};
-use crate::upstream::{LbAlgorithm, Scheme, Upstream, UpstreamId};
+use crate::upstream::{LbAlgorithm, PeerPickHint, Scheme, Upstream, UpstreamId};
 use crate::GatewayConfig;
 
 /// Runtime view of an upstream with shared peer state and LB counter.
@@ -23,6 +25,8 @@ pub struct UpstreamRuntime {
     pub health_check: Option<HealthCheckConfig>,
     pub circuit_breaker: Option<crate::config::CircuitBreakerConfig>,
     pub timeout: TimeoutConfig,
+    pub hash_on: Option<String>,
+    pub sticky_cookie: Option<String>,
 }
 
 impl UpstreamRuntime {
@@ -46,17 +50,21 @@ impl UpstreamRuntime {
             health_check: upstream.health_check.clone(),
             circuit_breaker: upstream.circuit_breaker.clone(),
             timeout: TimeoutConfig::default(),
+            hash_on: upstream.hash_on.clone(),
+            sticky_cookie: upstream.sticky_cookie.clone(),
         })
     }
 
     /// Pick next eligible peer using configured LB algorithm.
     pub fn pick_peer(&self) -> CoreResult<Arc<PeerState>> {
+        self.pick_peer_with_hint(&PeerPickHint::default())
+    }
+
+    pub fn pick_peer_with_hint(&self, hint: &PeerPickHint) -> CoreResult<Arc<PeerState>> {
         let eligible: Vec<&Arc<PeerState>> = self
             .peers
             .iter()
-            .filter(|p| {
-                p.is_healthy() && p.circuit_allows(self.circuit_breaker.as_ref())
-            })
+            .filter(|p| p.is_healthy() && p.circuit_allows(self.circuit_breaker.as_ref()))
             .collect();
 
         if eligible.is_empty() {
@@ -85,8 +93,41 @@ impl UpstreamRuntime {
                 }
                 Ok(Arc::clone(eligible[0]))
             }
+            LbAlgorithm::LeastConn => {
+                let peer = eligible
+                    .iter()
+                    .min_by_key(|p| p.active())
+                    .copied()
+                    .unwrap();
+                Ok(Arc::clone(peer))
+            }
+            LbAlgorithm::ConsistentHash => {
+                let key = hint.hash_key.as_deref().unwrap_or("");
+                let hash = fnv1a(key);
+                Ok(Arc::clone(eligible[hash % eligible.len()]))
+            }
+            LbAlgorithm::StickyCookie => {
+                if let Some(idx) = hint.sticky_index {
+                    if let Some(peer) = eligible.iter().find(|p| p.index == idx) {
+                        return Ok(Arc::clone(peer));
+                    }
+                }
+                let idx = self
+                    .rr_counter
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(Arc::clone(eligible[idx % eligible.len()]))
+            }
         }
     }
+}
+
+fn fnv1a(input: &str) -> usize {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in input.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash as usize
 }
 
 /// Immutable routing snapshot swapped atomically via ArcSwap.
@@ -179,11 +220,22 @@ impl RoutingTable {
                 lb: rt.lb,
                 health_check: rt.health_check.clone(),
                 circuit_breaker: rt.circuit_breaker.clone(),
+                hash_on: rt.hash_on.clone(),
+                sticky_cookie: rt.sticky_cookie.clone(),
             })
             .collect();
 
         (routes, upstreams)
     }
+}
+
+/// Build api_key → Consumer index for `key-auth`.
+pub fn consumer_key_index(consumers: &[Consumer]) -> HashMap<String, Consumer> {
+    let mut map = HashMap::new();
+    for c in consumers {
+        map.insert(c.api_key.clone(), c.clone());
+    }
+    map
 }
 
 fn normalize_uri(uri: &str) -> String {
@@ -208,14 +260,49 @@ pub struct AppState {
     pub admin_token: Arc<String>,
     /// Serializes admin mutations only; never held on the data-plane read path.
     pub write_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Optional path for Admin CRUD YAML write-back.
+    pub config_path: Arc<Option<PathBuf>>,
+    /// Listeners preserved across hot-reload (not part of RoutingTable).
+    pub listeners: Arc<ArcSwap<Vec<ListenerConfig>>>,
+    /// Admin bind/token metadata preserved for config persistence.
+    pub admin_config: Arc<ArcSwap<AdminConfig>>,
+    /// api_key → consumer directory for `key-auth`.
+    pub consumers: Arc<ArcSwap<HashMap<String, Consumer>>>,
 }
 
 impl AppState {
     pub fn new(table: RoutingTable, admin_token: impl Into<String>) -> Self {
+        let token = admin_token.into();
         Self {
             table: Arc::new(ArcSwap::from_pointee(table)),
-            admin_token: Arc::new(admin_token.into()),
+            admin_token: Arc::new(token.clone()),
             write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            config_path: Arc::new(None),
+            listeners: Arc::new(ArcSwap::from_pointee(vec![ListenerConfig {
+                address: "0.0.0.0:0".into(),
+                tls: None,
+            }])),
+            admin_config: Arc::new(ArcSwap::from_pointee(AdminConfig {
+                address: "127.0.0.1:0".into(),
+                token,
+            })),
+            consumers: Arc::new(ArcSwap::from_pointee(HashMap::new())),
+        }
+    }
+
+    pub fn from_gateway(
+        table: RoutingTable,
+        config: &GatewayConfig,
+        config_path: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            table: Arc::new(ArcSwap::from_pointee(table)),
+            admin_token: Arc::new(config.admin.token.clone()),
+            write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            config_path: Arc::new(config_path),
+            listeners: Arc::new(ArcSwap::from_pointee(config.listeners.clone())),
+            admin_config: Arc::new(ArcSwap::from_pointee(config.admin.clone())),
+            consumers: Arc::new(ArcSwap::from_pointee(consumer_key_index(&config.consumers))),
         }
     }
 
@@ -225,6 +312,24 @@ impl AppState {
 
     pub fn store_table(&self, table: RoutingTable) {
         self.table.store(Arc::new(table));
+    }
+
+    pub fn store_consumers(&self, consumers: Vec<Consumer>) {
+        self.consumers
+            .store(Arc::new(consumer_key_index(&consumers)));
+    }
+
+    pub fn current_gateway_config(&self) -> GatewayConfig {
+        let table = self.load_table();
+        let (routes, upstreams) = table.to_config_routes_upstreams();
+        let consumers: Vec<Consumer> = self.consumers.load().values().cloned().collect();
+        GatewayConfig {
+            listeners: (**self.listeners.load()).clone(),
+            admin: (**self.admin_config.load()).clone(),
+            routes,
+            upstreams,
+            consumers,
+        }
     }
 }
 
@@ -238,7 +343,10 @@ mod tests {
 
     fn sample_config() -> GatewayConfig {
         GatewayConfig {
-            listeners: vec![],
+            listeners: vec![ListenerConfig {
+                address: "0.0.0.0:8080".into(),
+                tls: None,
+            }],
             admin: Default::default(),
             routes: vec![Route {
                 id: "r1".into(),
@@ -260,7 +368,10 @@ mod tests {
                 lb: LbAlgorithm::RoundRobin,
                 health_check: None,
                 circuit_breaker: None,
+                hash_on: None,
+                sticky_cookie: None,
             }],
+            consumers: vec![],
         }
     }
 
@@ -306,6 +417,8 @@ mod tests {
             lb: LbAlgorithm::WeightedRoundRobin,
             health_check: None,
             circuit_breaker: None,
+            hash_on: None,
+            sticky_cookie: None,
         };
         let rt = UpstreamRuntime::from_upstream(&up).unwrap();
         let mut counts = [0u32; 2];
@@ -315,5 +428,35 @@ mod tests {
         }
         // weight 3:1 → roughly 300:100
         assert!(counts[0] > counts[1] * 2);
+    }
+
+    #[test]
+    fn least_conn_prefers_idle_peer() {
+        let up = Upstream {
+            id: "u".into(),
+            nodes: vec![
+                UpstreamNode {
+                    host: "a".into(),
+                    port: 1,
+                    weight: 1,
+                },
+                UpstreamNode {
+                    host: "b".into(),
+                    port: 2,
+                    weight: 1,
+                },
+            ],
+            scheme: Scheme::Http,
+            lb: LbAlgorithm::LeastConn,
+            health_check: None,
+            circuit_breaker: None,
+            hash_on: None,
+            sticky_cookie: None,
+        };
+        let rt = UpstreamRuntime::from_upstream(&up).unwrap();
+        rt.peers[0].acquire();
+        rt.peers[0].acquire();
+        let peer = rt.pick_peer().unwrap();
+        assert_eq!(peer.index, 1);
     }
 }

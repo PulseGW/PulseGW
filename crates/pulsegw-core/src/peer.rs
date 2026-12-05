@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::config::CircuitBreakerConfig;
@@ -36,6 +36,8 @@ pub struct PeerState {
     pub circuit_successes: AtomicU32,
     /// UNIX millis when circuit opened (for open_ms expiry).
     pub circuit_opened_at_ms: AtomicU64,
+    /// In-flight requests (least_conn).
+    pub active_conns: AtomicUsize,
 }
 
 impl PeerState {
@@ -50,8 +52,22 @@ impl PeerState {
             circuit_failures: AtomicU32::new(0),
             circuit_successes: AtomicU32::new(0),
             circuit_opened_at_ms: AtomicU64::new(0),
+            active_conns: AtomicUsize::new(0),
         }
     }
+
+    pub fn acquire(&self) {
+        self.active_conns.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn release(&self) {
+        self.active_conns.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    pub fn active(&self) -> usize {
+        self.active_conns.load(Ordering::Relaxed)
+    }
+
 
     pub fn is_healthy(&self) -> bool {
         self.healthy.load(Ordering::Acquire)

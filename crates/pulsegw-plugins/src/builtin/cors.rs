@@ -2,13 +2,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use http::{header, Method, Request, Response, StatusCode};
-use http_body_util::Full;
-use bytes::Bytes;
 use serde::Deserialize;
 
 use crate::context::ProxyContext;
 use crate::error::{PluginError, PluginResult};
-use crate::trait_plugin::{BoxBody, Plugin, PluginAction, PluginFactory};
+use crate::trait_plugin::{full_body, BoxBody, Plugin, PluginAction, PluginFactory};
 
 #[derive(Clone, Debug, Deserialize)]
 struct CorsConfig {
@@ -87,7 +85,7 @@ impl Plugin for CorsPlugin {
         if req.method() == Method::OPTIONS {
             let mut res = Response::builder()
                 .status(StatusCode::NO_CONTENT)
-                .body(Full::new(Bytes::new()))
+                .body(full_body(""))
                 .expect("valid");
             self.apply_headers(&mut res);
             return Ok(PluginAction::ShortCircuit(res));
