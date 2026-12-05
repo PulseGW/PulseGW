@@ -21,7 +21,10 @@ TLS listeners may set `client_ca_file` to require client certs (mTLS). Upstreams
 
 ## Control plane vs GitOps
 
-Control plane (Admin API) and data plane share one process.
-
 - **Default (GitOps-first):** Admin CRUD updates the in-memory table only. Disk YAML is the source of truth via `POST /admin/config/reload` or `--config-watch-secs`. Set `PULSEGW_PERSIST_CONFIG=1` to opt into Admin write-back to the config file.
 - **Listeners / `admin.address`:** bound at process start. Changing them on disk returns **409 Conflict** on reload — restart the process.
+- **Process roles** (`--role`):
+  - `all` (default): proxy + full Admin API in one process
+  - `data`: proxy + observability Admin (`/admin/health`, `/admin/metrics`, read-only lists) + config watch
+  - `control`: full Admin API with disk persist forced; no proxy (pair with `data` via shared config volume)
+- Override bind with `PULSEGW_ADMIN_ADDRESS` (useful for sidecar: data `:9180`, control `:9181`).
