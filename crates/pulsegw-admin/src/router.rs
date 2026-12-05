@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, Method};
@@ -24,6 +24,11 @@ use crate::config_api::{
     list_config_versions, restore_config, rollback_config,
 };
 use crate::ha::{ha_status, require_leader_or_forward, LeaderElector};
+use crate::saml::{saml_acs, saml_acs_test, saml_login};
+use crate::scim::{
+    admin_scim_directory, create_scim_group, create_scim_user, delete_scim_user, get_scim_group,
+    get_scim_user, list_scim_groups, list_scim_users, scim_service_provider_config, ScimDirectory,
+};
 use crate::handlers::{
     delete_consumer, delete_route, delete_upstream, get_route, get_upstream, health,
     list_consumers, list_listeners, list_plugins, list_routes, list_upstream_peers, list_upstreams,
@@ -52,6 +57,7 @@ pub struct AdminApp {
     pub secrets: Arc<SecretRegistry>,
     pub changes: Arc<ChangeStore>,
     pub ha: Arc<LeaderElector>,
+    pub scim: Arc<Mutex<ScimDirectory>>,
 }
 
 impl AdminApp {
@@ -74,6 +80,12 @@ impl AdminApp {
         }
         store.seed(&boot, "bootstrap", Some("process start"));
         let admin_cfg = state.admin_config.load();
+        if let Some(lic) = admin_cfg.license.as_ref() {
+            if let Err(e) = crate::license::check_license(&lic.path, lic.enforce) {
+                tracing::error!(error = %e, "license enforcement failed");
+                // Soft-fail at AdminApp construction; binary main can exit hard.
+            }
+        }
         let advertise = format!("http://{}", admin_cfg.address);
         let ha = match admin_cfg.ha.as_ref() {
             Some(cfg) => LeaderElector::spawn(cfg, advertise),
@@ -87,6 +99,7 @@ impl AdminApp {
             secrets,
             changes: Arc::new(ChangeStore::default()),
             ha,
+            scim: Arc::new(Mutex::new(ScimDirectory::default())),
         }
     }
 }
@@ -100,6 +113,7 @@ pub struct AdminAppState {
     pub secrets: Arc<SecretRegistry>,
     pub changes: Arc<ChangeStore>,
     pub ha: Arc<LeaderElector>,
+    pub scim: Arc<Mutex<ScimDirectory>>,
 }
 
 impl From<&AdminApp> for AdminAppState {
@@ -111,6 +125,7 @@ impl From<&AdminApp> for AdminAppState {
             secrets: app.secrets.clone(),
             changes: app.changes.clone(),
             ha: app.ha.clone(),
+            scim: app.scim.clone(),
         }
     }
 }
@@ -139,7 +154,27 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
     let mut router = Router::new()
         .route("/admin/health", get(health))
         .route("/admin/auth/methods", get(auth_methods))
+        .route("/admin/auth/saml/login", get(saml_login))
+        .route("/admin/auth/saml/acs", axum::routing::post(saml_acs))
+        .route(
+            "/admin/auth/saml/acs/test",
+            axum::routing::post(saml_acs_test),
+        )
         .route("/admin/me", get(me))
+        .route(
+            "/scim/v2/ServiceProviderConfig",
+            get(scim_service_provider_config),
+        )
+        .route("/scim/v2/Users", get(list_scim_users).post(create_scim_user))
+        .route(
+            "/scim/v2/Users/{id}",
+            get(get_scim_user).delete(delete_scim_user),
+        )
+        .route(
+            "/scim/v2/Groups",
+            get(list_scim_groups).post(create_scim_group),
+        )
+        .route("/scim/v2/Groups/{id}", get(get_scim_group))
         .route("/admin/audit", get(audit::list_audit))
         .route("/admin/config", get(get_config_status))
         .route("/admin/config/export", get(export_config))
@@ -175,6 +210,7 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
             )
             .route("/admin/usage/ai", get(list_ai_usage))
             .route("/admin/usage/ai/export", get(list_ai_usage))
+            .route("/admin/scim/directory", get(admin_scim_directory))
             .route("/admin/changes", get(list_changes).post(create_change))
             .route("/admin/changes/{id}", get(get_change))
             .route(

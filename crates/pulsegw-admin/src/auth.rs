@@ -232,6 +232,10 @@ pub async fn require_bearer(
     if req.method() == axum::http::Method::OPTIONS
         || path == "/admin/health"
         || path == "/admin/auth/methods"
+        || path == "/admin/auth/saml/login"
+        || path == "/admin/auth/saml/acs"
+        || path == "/admin/auth/saml/acs/test"
+        || path.starts_with("/scim/")
     {
         return next.run(req).await;
     }
@@ -250,6 +254,31 @@ pub async fn require_bearer(
     let admin = state.app.admin_config.load();
     let mut principal = if bearer == admin.token.as_str() {
         AdminPrincipal::break_glass_token()
+    } else if admin.saml.is_some() {
+        if let Ok(p) = crate::saml::validate_session_token(&admin.token, bearer) {
+            p
+        } else if let Some(ref oidc) = admin.oidc {
+            let oidc = oidc.clone();
+            let rbac = admin.rbac.clone();
+            let token = bearer.to_string();
+            let identity = tokio::task::spawn_blocking(move || {
+                validate_oidc_bearer(&token, &oidc, rbac.as_ref())
+            })
+            .await
+            .ok()
+            .and_then(|r| r.ok());
+            match identity {
+                Some(id) => AdminPrincipal {
+                    subject: id.subject,
+                    role: resolve_oidc_role(admin.rbac.as_ref(), &id.claim_values),
+                    auth: AdminAuthKind::Oidc,
+                    tenants: Vec::new(),
+                },
+                None => return unauthorized(),
+            }
+        } else {
+            return unauthorized();
+        }
     } else if let Some(ref oidc) = admin.oidc {
         let oidc = oidc.clone();
         let rbac = admin.rbac.clone();
@@ -328,9 +357,25 @@ pub async fn auth_methods(
             "audience": o.audience,
         })
     });
+    let saml = admin.saml.as_ref().map(|s| {
+        serde_json::json!({
+            "entity_id": s.entity_id,
+            "acs_url": s.acs_url,
+            "idp_sso_url": s.idp_sso_url,
+            "login_path": "/admin/auth/saml/login",
+            "allow_test_assertion": s.allow_test_assertion,
+        })
+    });
+    let scim = admin.scim.as_ref().map(|s| {
+        serde_json::json!({
+            "base_path": s.base_path,
+        })
+    });
     axum::Json(serde_json::json!({
         "token": true,
         "oidc": oidc,
+        "saml": saml,
+        "scim": scim,
         "rbac": admin.rbac.is_some(),
     }))
 }

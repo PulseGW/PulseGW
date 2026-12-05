@@ -109,6 +109,11 @@ async fn main() -> anyhow::Result<()> {
         info!("control role: config disk persist enabled");
     }
 
+    if let Some(lic) = config.admin.license.as_ref() {
+        pulsegw_admin::check_license(&lic.path, lic.enforce)
+            .map_err(|e| anyhow::anyhow!("license: {e}"))?;
+    }
+
     let metrics = install_prometheus_recorder().ok().map(Arc::new);
 
     let admin_addr: SocketAddr = config

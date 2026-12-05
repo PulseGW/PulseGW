@@ -1,0 +1,32 @@
+name: sbom
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cyclonedx:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-cyclonedx
+        run: cargo install cargo-cyclonedx --locked || cargo install cargo-cyclonedx
+      - name: Generate SBOM
+        run: |
+          cargo cyclonedx -f json --all --output-cdx pulsegw.cdx.json || \
+          cargo metadata --format-version 1 > pulsegw.cargo-metadata.json
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulsegw-sbom
+          path: |
+            pulsegw.cdx.json
+            pulsegw.cargo-metadata.json
+          if-no-files-found: warn

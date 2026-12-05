@@ -21,6 +21,9 @@
 - [WAF & validation](./waf.md)
 - [AI FinOps](./ai-finops.md)
 - [HA control plane](./ha-control-plane.md)
+- [SAML & SCIM](./saml-scim.md)
+- [Compliance pack](./compliance.md)
+- [Air-gap / LTS](./airgap.md)
 - [Service discovery](./discovery.md)
 - [Operations](./operations.md)
 

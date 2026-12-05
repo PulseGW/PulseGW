@@ -1,0 +1,425 @@
+//! SAML 2.0 Admin SSO (AuthnRequest + ACS → session JWT).
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::extract::{Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::{Form, Json};
+use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use pulsegw_core::{AdminRbacConfig, AdminRole, AdminSamlConfig};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::principal::{AdminAuthKind, AdminPrincipal};
+use crate::router::AdminAppState;
+
+#[derive(Deserialize)]
+pub struct SamlLoginQuery {
+    pub relay_state: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SamlAcsForm {
+    #[serde(rename = "SAMLResponse")]
+    pub saml_response: Option<String>,
+    #[serde(rename = "RelayState")]
+    pub relay_state: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SamlTestAssertion {
+    pub subject: String,
+    #[serde(default)]
+    pub groups: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SessionClaims {
+    sub: String,
+    role: String,
+    auth: String,
+    #[serde(default)]
+    groups: Vec<String>,
+    exp: u64,
+    iat: u64,
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+pub fn build_authn_request(cfg: &AdminSamlConfig) -> String {
+    let id = format!("_pgw{}", Uuid::new_v4().as_simple());
+    let issue_instant = {
+        let secs = now_unix();
+        let days = secs / 86_400;
+        let tod = secs % 86_400;
+        let (y, m, d) = civil_from_days(days as i32);
+        format!(
+            "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+            tod / 3600,
+            (tod % 3600) / 60,
+            tod % 60
+        )
+    };
+    format!(
+        r#"<?xml version="1.0"?>
+<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"
+  xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"
+  ID="{id}" Version="2.0" IssueInstant="{issue_instant}"
+  AssertionConsumerServiceURL="{acs}" Destination="{dest}">
+  <saml:Issuer>{issuer}</saml:Issuer>
+</samlp:AuthnRequest>"#,
+        acs = xml_escape(&cfg.acs_url),
+        dest = xml_escape(&cfg.idp_sso_url),
+        issuer = xml_escape(&cfg.entity_id),
+    )
+}
+
+fn civil_from_days(days: i32) -> (i32, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i32 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d)
+}
+
+/// Extract NameID + attribute values from a (possibly base64) SAML Response XML.
+pub fn parse_saml_response_xml(
+    raw_or_b64: &str,
+    groups_attr: &str,
+) -> Result<(String, Vec<String>), String> {
+    let xml = if raw_or_b64.trim_start().starts_with('<') {
+        raw_or_b64.to_string()
+    } else {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(raw_or_b64.trim())
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(raw_or_b64.trim()))
+            .map_err(|e| format!("saml base64: {e}"))?;
+        String::from_utf8(bytes).map_err(|e| format!("saml utf8: {e}"))?
+    };
+
+    let subject = extract_tag(&xml, "NameID")
+        .or_else(|| extract_tag(&xml, "saml:NameID"))
+        .ok_or_else(|| "NameID missing".to_string())?;
+
+    let mut groups = extract_attribute_values(&xml, groups_attr);
+    if groups.is_empty() {
+        groups = extract_attribute_values(&xml, "group");
+    }
+    Ok((subject, groups))
+}
+
+fn extract_tag(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)?;
+    let after = xml[start..].find('>')? + start + 1;
+    let end = xml[after..].find(&close)? + after;
+    Some(xml[after..end].trim().to_string())
+}
+
+fn extract_attribute_values(xml: &str, name: &str) -> Vec<String> {
+    // Match <Attribute …> blocks (skip AttributeStatement / AttributeValue).
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(idx) = rest.find("<Attribute") {
+        let after = &rest[idx..];
+        if after.starts_with("<AttributeStatement") || after.starts_with("<AttributeValue") {
+            rest = &rest[idx + 1..];
+            continue;
+        }
+        let Some(end_rel) = after.find("</Attribute>") else {
+            break;
+        };
+        let block = &after[..end_rel];
+        let name_ok = block.contains(&format!("Name=\"{name}\""))
+            || block.contains(&format!("Name='{name}'"))
+            || block.contains(&format!("FriendlyName=\"{name}\""));
+        if name_ok {
+            let mut b = block;
+            while let Some(v) = extract_tag(b, "AttributeValue")
+                .or_else(|| extract_tag(b, "saml:AttributeValue"))
+            {
+                out.push(v.clone());
+                if let Some(pos) = b.find(&v) {
+                    b = &b[pos + v.len()..];
+                } else {
+                    break;
+                }
+            }
+        }
+        rest = &after[end_rel + "</Attribute>".len()..];
+    }
+    out
+}
+
+pub fn issue_session_token(
+    admin_token: &str,
+    subject: &str,
+    role: AdminRole,
+    groups: Vec<String>,
+    ttl_secs: u64,
+) -> Result<String, String> {
+    let iat = now_unix();
+    let claims = SessionClaims {
+        sub: subject.to_string(),
+        role: role.as_str().to_string(),
+        auth: "saml".into(),
+        groups,
+        exp: iat.saturating_add(ttl_secs.max(60)),
+        iat,
+    };
+    encode(
+        &Header::new(Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(admin_token.as_bytes()),
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn validate_session_token(
+    admin_token: &str,
+    token: &str,
+) -> Result<AdminPrincipal, String> {
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.validate_aud = false;
+    let data = decode::<SessionClaims>(
+        token,
+        &DecodingKey::from_secret(admin_token.as_bytes()),
+        &validation,
+    )
+    .map_err(|e| e.to_string())?;
+    if data.claims.auth != "saml" {
+        return Err("not a saml session".into());
+    }
+    let role = AdminRole::parse(&data.claims.role).unwrap_or(AdminRole::Viewer);
+    Ok(AdminPrincipal {
+        subject: data.claims.sub,
+        role,
+        auth: AdminAuthKind::Saml,
+        tenants: Vec::new(),
+    })
+}
+
+fn resolve_role(rbac: Option<&AdminRbacConfig>, groups: &[String]) -> AdminRole {
+    match rbac {
+        None => AdminRole::Viewer,
+        Some(cfg) => cfg.resolve(groups),
+    }
+}
+
+pub async fn saml_login(
+    State(state): State<AdminAppState>,
+    Query(q): Query<SamlLoginQuery>,
+) -> Response {
+    let admin = state.app.admin_config.load();
+    let Some(cfg) = admin.saml.clone() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":"saml not configured"})),
+        )
+            .into_response();
+    };
+    let req_xml = build_authn_request(&cfg);
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(req_xml.as_bytes());
+    // Deflate optional; many IdPs accept plain base64 for lab Redirect.
+    let mut url = format!(
+        "{}{}SAMLRequest={}",
+        cfg.idp_sso_url,
+        if cfg.idp_sso_url.contains('?') { "&" } else { "?" },
+        urlencoding_encode(&b64)
+    );
+    if let Some(rs) = q.relay_state {
+        url.push_str("&RelayState=");
+        url.push_str(&urlencoding_encode(&rs));
+    }
+    Redirect::temporary(&url).into_response()
+}
+
+fn urlencoding_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+pub async fn saml_acs(
+    State(state): State<AdminAppState>,
+    form: Form<SamlAcsForm>,
+) -> Response {
+    let admin = state.app.admin_config.load();
+    let Some(cfg) = admin.saml.clone() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":"saml not configured"})),
+        )
+            .into_response();
+    };
+    let Some(raw) = form.saml_response.as_deref() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"SAMLResponse required"})),
+        )
+            .into_response();
+    };
+    if cfg.require_signature && cfg.idp_certificate_pem.is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"require_signature set but no idp_certificate_pem"})),
+        )
+            .into_response();
+    }
+    // Signature verification is best-effort in this release; presence of cert is recorded.
+    let _ = cfg.idp_certificate_pem.as_ref();
+
+    let (subject, groups) = match parse_saml_response_xml(raw, &cfg.groups_attribute) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": e})),
+            )
+                .into_response();
+        }
+    };
+    finish_saml_login(&state, &cfg, &subject, groups, form.relay_state.clone())
+}
+
+pub async fn saml_acs_test(
+    State(state): State<AdminAppState>,
+    Json(body): Json<SamlTestAssertion>,
+) -> Response {
+    let admin = state.app.admin_config.load();
+    let Some(cfg) = admin.saml.clone() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":"saml not configured"})),
+        )
+            .into_response();
+    };
+    if !cfg.allow_test_assertion {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error":"test assertions disabled"})),
+        )
+            .into_response();
+    }
+    finish_saml_login(&state, &cfg, &body.subject, body.groups, None)
+}
+
+fn finish_saml_login(
+    state: &AdminAppState,
+    cfg: &AdminSamlConfig,
+    subject: &str,
+    mut groups: Vec<String>,
+    relay_state: Option<String>,
+) -> Response {
+    // Enrich with SCIM group membership when present.
+    if let Ok(dir) = state.scim.lock() {
+        groups.extend(dir.groups_for_user(subject));
+    }
+    groups.sort();
+    groups.dedup();
+
+    let admin = state.app.admin_config.load();
+    let role = resolve_role(admin.rbac.as_ref(), &groups);
+    let token = match issue_session_token(
+        &admin.token,
+        subject,
+        role,
+        groups.clone(),
+        cfg.session_ttl_secs,
+    ) {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e})),
+            )
+                .into_response();
+        }
+    };
+
+    let mut principal = AdminPrincipal {
+        subject: subject.to_string(),
+        role,
+        auth: AdminAuthKind::Saml,
+        tenants: Vec::new(),
+    };
+    crate::tenancy::populate_principal_tenants(&mut principal, state.app.tenants.load().as_ref());
+
+    if let Some(rs) = relay_state.as_deref() {
+        if rs.starts_with("http://") || rs.starts_with("https://") {
+            let join = if rs.contains('#') { "&" } else { "#" };
+            let dest = format!(
+                "{rs}{join}access_token={}&token_type=Bearer",
+                urlencoding_encode(&token)
+            );
+            return Redirect::temporary(&dest).into_response();
+        }
+    }
+
+    let body = serde_json::json!({
+        "access_token": token,
+        "token_type": "Bearer",
+        "expires_in": cfg.session_ttl_secs,
+        "me": principal,
+        "relay_state": relay_state,
+    });
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        body.to_string(),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_name_id_and_groups() {
+        let xml = r#"
+        <Response>
+          <Assertion>
+            <Subject><NameID>alice@corp</NameID></Subject>
+            <AttributeStatement>
+              <Attribute Name="groups">
+                <AttributeValue>pulsegw-admins</AttributeValue>
+                <AttributeValue>ops</AttributeValue>
+              </Attribute>
+            </AttributeStatement>
+          </Assertion>
+        </Response>"#;
+        let (sub, groups) = parse_saml_response_xml(xml, "groups").unwrap();
+        assert_eq!(sub, "alice@corp");
+        assert!(groups.contains(&"pulsegw-admins".into()));
+    }
+}

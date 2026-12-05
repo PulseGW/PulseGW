@@ -1936,6 +1936,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum 0.8.9",
+ "base64 0.22.1",
  "http-body-util",
  "jsonwebtoken",
  "metrics-exporter-prometheus",

@@ -8,15 +8,20 @@ mod config_api;
 mod consumers_api;
 mod ha;
 mod handlers;
+mod license;
 mod principal;
 mod rbac;
 mod router;
+mod saml;
+mod scim;
 mod secrets_api;
 mod store;
 mod surface;
 mod tenancy;
 mod tenants_api;
 mod usage_api;
+
+pub use license::{check_license, load_license, LicenseStatus};
 
 pub use handlers::{reload_from_disk, ReloadResponse};
 pub use principal::{AdminAuthKind, AdminPrincipal};

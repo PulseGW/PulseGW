@@ -218,7 +218,10 @@ pub async fn require_leader_or_forward(
 
     let path = req.uri().path().to_string();
     // Local HA status always.
-    if path == "/admin/ha" {
+    if path == "/admin/ha"
+        || path.starts_with("/admin/auth/saml/")
+        || path.starts_with("/scim/")
+    {
         return next.run(req).await;
     }
 

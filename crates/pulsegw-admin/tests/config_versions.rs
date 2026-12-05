@@ -31,6 +31,9 @@ fn sample_config(admin_port: u16) -> GatewayConfig {
             rbac: None,
             gitops: None,
             ha: None,
+            saml: None,
+            scim: None,
+            license: None,
         },
         tenants: vec![],
         routes: vec![Route {

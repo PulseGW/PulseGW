@@ -27,6 +27,9 @@ async fn spawn_admin() -> SocketAddr {
                 enabled: false,
                 ..Default::default()
             }),
+            saml: None,
+            scim: None,
+            license: None,
         },
         tenants: vec![],
         routes: vec![],

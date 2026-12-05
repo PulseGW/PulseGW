@@ -9,6 +9,7 @@ use serde::Serialize;
 pub enum AdminAuthKind {
     Token,
     Oidc,
+    Saml,
 }
 
 impl AdminAuthKind {
@@ -16,6 +17,7 @@ impl AdminAuthKind {
         match self {
             Self::Token => "token",
             Self::Oidc => "oidc",
+            Self::Saml => "saml",
         }
     }
 }

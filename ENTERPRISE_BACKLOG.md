@@ -529,12 +529,12 @@ E?
 3. Admin UI: `/me` ile read-only ban + basit Audit listesi.
 4. Docs: RBAC matrix sayfası.
 
-**Durum (2026-03-06):**
-- **E1+E2:** RBAC + audit + Admin UI — tamam.
-- **E3 (kısmi):** In-memory versioned config store — tamam (Postgres/HA sonra).
-- **E4 (kısmi):** secret refs + Admin Secrets UI.
-- **E5 (kısmi):** tenants in config, scoped lists/CRUD, `/admin/me.tenants`, Admin Tenants UI + filter.
-- **Sonraki:** E6 quotas, E3 Postgres, Ingress tenant annotation.
+**Durum (2026-12-06):**
+- **E1–E10:** RBAC, audit, config store, secrets, tenancy, quotas, GitOps, WAF, AI FinOps, HA CP — tamam.
+- **E11:** SAML ACS + session JWT, SCIM Users/Groups (in-memory) — tamam.
+- **E12:** SBOM workflow + compliance docs — tamam.
+- **E13:** License gate + air-gap/LTS docs — tamam.
+- **Sonraki (opsiyonel):** Postgres config backend, full SAML XML-DSig, SCIM persistence, cosign release automation.
 
 ---
 

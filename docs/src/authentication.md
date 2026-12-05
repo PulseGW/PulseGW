@@ -49,6 +49,8 @@ Admin UI calls `GET /admin/auth/methods`. If `oidc` is present, **Sign in with O
 
 Optional `admin.rbac` maps IdP groups to Admin roles (`viewer` → `superadmin`). Details: [RBAC & audit](./rbac.md). Call `GET /admin/me` after login to see the resolved role.
 
+SAML 2.0 SSO and SCIM provisioning: [SAML & SCIM](./saml-scim.md).
+
 ## Route plugin: `jwt-auth` (API resource server)
 
 Validates inbound Bearer JWTs on the data plane.

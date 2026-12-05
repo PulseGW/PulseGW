@@ -32,6 +32,9 @@ async fn spawn_admin() -> SocketAddr {
             rbac: None,
             gitops: None,
             ha: None,
+            saml: None,
+            scim: None,
+            license: None,
         },
         tenants: vec![],
         routes: vec![Route {

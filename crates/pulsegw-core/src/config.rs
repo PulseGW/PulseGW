@@ -192,6 +192,15 @@ pub struct AdminConfig {
     /// Control-plane HA / leader election.
     #[serde(default)]
     pub ha: Option<AdminHaConfig>,
+    /// SAML 2.0 SSO for the Admin console / API session tokens.
+    #[serde(default)]
+    pub saml: Option<AdminSamlConfig>,
+    /// SCIM 2.0 provisioning endpoint (users/groups → RBAC enrichment).
+    #[serde(default)]
+    pub scim: Option<AdminScimConfig>,
+    /// Optional commercial license file gate.
+    #[serde(default)]
+    pub license: Option<AdminLicenseConfig>,
 }
 
 impl Default for AdminConfig {
@@ -203,8 +212,67 @@ impl Default for AdminConfig {
             rbac: None,
             gitops: None,
             ha: None,
+            saml: None,
+            scim: None,
+            license: None,
         }
     }
+}
+
+/// SAML 2.0 service-provider settings for Admin SSO.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdminSamlConfig {
+    /// SP entity ID (often the ACS URL or a URN).
+    pub entity_id: String,
+    /// Assertion Consumer Service URL (absolute).
+    pub acs_url: String,
+    /// IdP SSO HTTP-Redirect URL.
+    pub idp_sso_url: String,
+    /// Optional IdP X.509 cert PEM (signature verification when `require_signature`).
+    #[serde(default)]
+    pub idp_certificate_pem: Option<String>,
+    #[serde(default)]
+    pub require_signature: bool,
+    /// Attribute name for groups (default `groups`).
+    #[serde(default = "default_saml_groups_attr")]
+    pub groups_attribute: String,
+    /// When true, ACS also accepts JSON test assertions (lab only).
+    #[serde(default)]
+    pub allow_test_assertion: bool,
+    /// Session JWT TTL seconds (default 8h).
+    #[serde(default = "default_saml_session_ttl")]
+    pub session_ttl_secs: u64,
+}
+
+fn default_saml_groups_attr() -> String {
+    "groups".into()
+}
+fn default_saml_session_ttl() -> u64 {
+    28_800
+}
+
+/// SCIM 2.0 bearer-token protected directory sync.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdminScimConfig {
+    /// Bearer token for `/scim/v2/*` (distinct from admin.token).
+    pub token: String,
+    /// Base path (default `/scim/v2`).
+    #[serde(default = "default_scim_base")]
+    pub base_path: String,
+}
+
+fn default_scim_base() -> String {
+    "/scim/v2".into()
+}
+
+/// License file enforcement for air-gapped / commercial builds.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdminLicenseConfig {
+    /// Path to license JSON (`subject`, `expires_at`, `features`, `signature` optional).
+    pub path: String,
+    /// When true, refuse to start Admin if license missing/expired.
+    #[serde(default)]
+    pub enforce: bool,
 }
 
 /// Change-request / webhook controls for the Admin control plane.
