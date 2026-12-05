@@ -7,7 +7,7 @@ use arc_swap::ArcSwap;
 use pulsegw_core::{Consumer, PluginConfig};
 
 use crate::builtin::{
-    AclFactory, AiProxyFactory, ApiKeyAuthFactory, CanaryFactory, CorsFactory,
+    AclFactory, AiProxyFactory, ApiKeyAuthFactory, CanaryFactory, CorsFactory, ExtPluginFactory,
     FaultInjectionFactory, IpRestrictionFactory, JwtAuthFactory, KeyAuthFactory, LoggingFactory,
     ProxyRewriteFactory, RateLimitFactory, RequestIdFactory, ResponseCacheFactory, RetryFactory,
 };
@@ -55,6 +55,7 @@ impl PluginRegistry {
         reg.register(Arc::new(CanaryFactory));
         reg.register(Arc::new(FaultInjectionFactory));
         reg.register(Arc::new(ResponseCacheFactory));
+        reg.register(Arc::new(ExtPluginFactory));
         reg.register(Arc::new(WasmPluginFactory));
         reg.register(Arc::new(LuaPluginFactory));
         reg

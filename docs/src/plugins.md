@@ -15,7 +15,8 @@ Built-ins (attach on routes):
 | `request-id` | Request id propagation |
 | `ip-restriction` | IP allow/deny |
 | `retry` | Upstream retries |
-| `ai-proxy` | LLM model allowlist + token estimate limits |
+| `ai-proxy` | LLM allowlist, prompt cache (`cache_ttl_seconds`), token estimate + usage metrics |
+| `ext-plugin` | Sidecar RPC over `http_url` or `unix_socket` (JSON continue/reject) |
 | `canary` | Weighted traffic split to another upstream (`weight` %, optional `hash_header`) |
 | `fault-injection` | Artificial delay / abort for chaos testing |
 | `response-cache` | In-memory GET/HEAD response cache (`X-Cache: HIT\|MISS`) |

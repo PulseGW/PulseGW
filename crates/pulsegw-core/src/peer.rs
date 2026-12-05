@@ -21,6 +21,14 @@ impl CircuitState {
             _ => CircuitState::Closed,
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CircuitState::Closed => "closed",
+            CircuitState::Open => "open",
+            CircuitState::HalfOpen => "half_open",
+        }
+    }
 }
 
 /// Per-peer runtime state shared across requests via atomics.

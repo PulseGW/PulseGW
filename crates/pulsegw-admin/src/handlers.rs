@@ -1,7 +1,9 @@
+use std::sync::atomic::Ordering;
+
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use pulsegw_config::save_to_file;
+use pulsegw_config::{load_from_file, save_to_file};
 use pulsegw_core::{AppState, Consumer, GatewayConfig, Route, RoutingTable, Upstream};
 use serde::Serialize;
 use tracing::{info, warn};
@@ -96,6 +98,110 @@ pub async fn list_upstreams(State(state): State<AppState>) -> Json<Vec<Upstream>
     let table = state.load_table();
     let (_, upstreams) = table.to_config_routes_upstreams();
     Json(upstreams)
+}
+
+#[derive(Serialize)]
+pub struct PeerStatus {
+    pub host: String,
+    pub port: u16,
+    pub weight: u32,
+    pub index: usize,
+    pub healthy: bool,
+    pub circuit: &'static str,
+    pub consecutive_failures: u32,
+    pub active_conns: usize,
+}
+
+#[derive(Serialize)]
+pub struct UpstreamPeersResponse {
+    pub upstream_id: String,
+    pub peers: Vec<PeerStatus>,
+}
+
+pub async fn list_upstream_peers(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<UpstreamPeersResponse>, (StatusCode, Json<serde_json::Value>)> {
+    let table = state.load_table();
+    let Some(up) = table.upstreams.get(&id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":"upstream not found"})),
+        ));
+    };
+    let peers = up
+        .peers
+        .iter()
+        .map(|p| PeerStatus {
+            host: p.node.host.clone(),
+            port: p.node.port,
+            weight: p.node.weight,
+            index: p.index,
+            healthy: p.is_healthy(),
+            circuit: p.circuit_state().as_str(),
+            consecutive_failures: p.consecutive_failures.load(Ordering::Relaxed),
+            active_conns: p.active(),
+        })
+        .collect();
+    Ok(Json(UpstreamPeersResponse {
+        upstream_id: id,
+        peers,
+    }))
+}
+
+#[derive(Serialize)]
+pub struct ReloadResponse {
+    pub status: &'static str,
+    pub routes: usize,
+    pub upstreams: usize,
+    pub consumers: usize,
+}
+
+/// Reload gateway config from the on-disk YAML path (GitOps / external sync).
+pub async fn reload_config(
+    State(state): State<AppState>,
+) -> Result<Json<ReloadResponse>, (StatusCode, Json<serde_json::Value>)> {
+    let _guard = state.write_lock.lock().await;
+    reload_from_disk(&state).map(Json)
+}
+
+pub fn reload_from_disk(
+    state: &AppState,
+) -> Result<ReloadResponse, (StatusCode, Json<serde_json::Value>)> {
+    let Some(path) = state.config_path.as_ref() else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "no config_path configured; start pulsegw with --config"
+            })),
+        ));
+    };
+    let cfg = load_from_file(path).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": format!("load failed: {e}")})),
+        )
+    })?;
+    let new_table = RoutingTable::build(&cfg).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+    })?;
+    let routes = cfg.routes.len();
+    let upstreams = cfg.upstreams.len();
+    let consumers = cfg.consumers.len();
+    state.listeners.store(std::sync::Arc::new(cfg.listeners));
+    state.admin_config.store(std::sync::Arc::new(cfg.admin));
+    state.store_consumers(cfg.consumers);
+    state.store_table(new_table);
+    info!(path = %path.display(), routes, upstreams, consumers, "config reloaded from disk");
+    Ok(ReloadResponse {
+        status: "ok",
+        routes,
+        upstreams,
+        consumers,
+    })
 }
 
 pub async fn get_upstream(

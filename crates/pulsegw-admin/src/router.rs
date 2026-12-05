@@ -15,8 +15,8 @@ use tracing::info;
 use crate::auth::require_bearer;
 use crate::handlers::{
     delete_consumer, delete_route, delete_upstream, get_route, get_upstream, health,
-    list_consumers, list_routes, list_upstreams, register_wasm_stub, upsert_consumer, upsert_route,
-    upsert_upstream,
+    list_consumers, list_routes, list_upstream_peers, list_upstreams, register_wasm_stub,
+    reload_config, upsert_consumer, upsert_route, upsert_upstream,
 };
 
 #[derive(Clone)]
@@ -57,6 +57,14 @@ pub fn build_router(app: AdminApp) -> Router {
             get(get_upstream)
                 .put(upsert_upstream_path)
                 .delete(delete_upstream),
+        )
+        .route(
+            "/admin/upstreams/{id}/peers",
+            get(list_upstream_peers),
+        )
+        .route(
+            "/admin/config/reload",
+            axum::routing::post(reload_config),
         )
         .route(
             "/admin/consumers",

@@ -8,6 +8,7 @@
 - [Plugins](./plugins.md)
 - [WASM plugins](./wasm.md)
 - [Lua plugins](./lua.md)
+- [Ext-plugin](./ext-plugin.md)
 - [Kubernetes](./kubernetes.md)
 - [Observability](./observability.md)
 - [Benchmarks](./benchmarks.md)

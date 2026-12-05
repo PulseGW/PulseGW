@@ -4,5 +4,6 @@ mod auth;
 mod handlers;
 mod router;
 
+pub use handlers::{reload_from_disk, ReloadResponse};
 pub use router::serve_admin;
 pub use router::AdminApp;
