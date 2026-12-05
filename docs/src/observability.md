@@ -20,7 +20,7 @@ Scrape from the Admin port (or a metrics-only sidecar role). Pass `Authorization
 
 ## Health
 
-`GET /admin/health` — unauthenticated JSON `{ "status":"ok", "routes":N, "upstreams":N }` for probes.
+`GET /admin/health` — unauthenticated JSON `{ "status":"ok", "routes":N, "upstreams":N, "consumers":N, "persist_to_disk":bool, "writable":bool, "surface":"full"|"observability" }` for probes and Admin UI banners.
 
 Live peers: `GET /admin/upstreams/{id}/peers` (auth).
 

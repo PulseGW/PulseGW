@@ -5,7 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware;
 use axum::routing::get;
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use metrics_exporter_prometheus::PrometheusHandle;
 use pulsegw_core::{AppState, Consumer, Route, Upstream};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
@@ -15,24 +15,15 @@ use tracing::info;
 use crate::auth::{auth_methods, require_bearer};
 use crate::handlers::{
     delete_consumer, delete_route, delete_upstream, get_route, get_upstream, health,
-    list_consumers, list_routes, list_upstream_peers, list_upstreams, register_wasm_stub,
-    reload_config, upsert_consumer, upsert_route, upsert_upstream,
+    list_consumers, list_listeners, list_plugins, list_routes, list_upstream_peers, list_upstreams,
+    register_wasm_stub, reload_config, upsert_consumer, upsert_route, upsert_upstream,
 };
+use crate::surface::AdminSurface;
 
 #[derive(Clone)]
 pub struct AdminApp {
     pub state: AppState,
     pub metrics: Option<Arc<PrometheusHandle>>,
-}
-
-/// Which Admin HTTP surface to expose.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AdminSurface {
-    /// Full control plane (CRUD + reload).
-    #[default]
-    Full,
-    /// Data-plane sidecar: health + metrics (+ optional read-only lists).
-    Observability,
 }
 
 pub fn build_router(app: AdminApp) -> Router {
@@ -59,7 +50,9 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
     let mut router = Router::new()
         .route("/admin/health", get(health))
         .route("/admin/auth/methods", get(auth_methods))
-        .route("/admin/metrics", metrics_route);
+        .route("/admin/metrics", metrics_route)
+        .route("/admin/plugins", get(list_plugins))
+        .route("/admin/listeners", get(list_listeners));
 
     if surface == AdminSurface::Full {
         router = router
@@ -104,6 +97,7 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
     }
 
     router
+        .layer(Extension(surface))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_bearer,

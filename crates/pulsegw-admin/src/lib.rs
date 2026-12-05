@@ -3,6 +3,8 @@
 mod auth;
 mod handlers;
 mod router;
+mod surface;
 
 pub use handlers::{reload_from_disk, ReloadResponse};
-pub use router::{serve_admin, AdminApp, AdminSurface};
+pub use router::{serve_admin, AdminApp};
+pub use surface::AdminSurface;

@@ -1,27 +1,88 @@
 use std::sync::atomic::Ordering;
 
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use pulsegw_config::{load_from_file, save_to_file};
-use pulsegw_core::{AppState, Consumer, GatewayConfig, Route, RoutingTable, Upstream};
+use pulsegw_core::{
+    AppState, Consumer, GatewayConfig, ListenerConfig, Route, RoutingTable, Upstream,
+};
 use serde::Serialize;
 use tracing::{info, warn};
+
+use crate::surface::AdminSurface;
 
 #[derive(Serialize)]
 pub struct HealthResponse {
     pub status: &'static str,
     pub routes: usize,
     pub upstreams: usize,
+    pub consumers: usize,
+    /// Admin mutations write YAML when true (`PULSEGW_PERSIST_CONFIG` / control role).
+    pub persist_to_disk: bool,
+    /// False on `--role data` observability surface (read-only Admin).
+    pub writable: bool,
+    /// `full` or `observability`.
+    pub surface: &'static str,
 }
 
-pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+pub async fn health(
+    State(state): State<AppState>,
+    Extension(surface): Extension<AdminSurface>,
+) -> Json<HealthResponse> {
     let table = state.load_table();
     Json(HealthResponse {
         status: "ok",
         routes: table.routes.len(),
         upstreams: table.upstreams.len(),
+        consumers: state.consumers.load().len(),
+        persist_to_disk: state.persist_to_disk,
+        writable: surface == AdminSurface::Full,
+        surface: match surface {
+            AdminSurface::Full => "full",
+            AdminSurface::Observability => "observability",
+        },
     })
+}
+
+#[derive(Serialize)]
+pub struct ListenerView {
+    pub address: String,
+    pub protocol: String,
+    pub tls: bool,
+    pub mtls: bool,
+    pub upstream_id: Option<String>,
+}
+
+impl From<&ListenerConfig> for ListenerView {
+    fn from(l: &ListenerConfig) -> Self {
+        let tls = l.tls.is_some();
+        let mtls = l
+            .tls
+            .as_ref()
+            .and_then(|t| t.client_ca_file.as_ref())
+            .is_some();
+        Self {
+            address: l.address.clone(),
+            protocol: match l.protocol {
+                pulsegw_core::ListenerProtocol::Http => "http".into(),
+                pulsegw_core::ListenerProtocol::Tcp => "tcp".into(),
+            },
+            tls,
+            mtls,
+            upstream_id: l.upstream_id.clone(),
+        }
+    }
+}
+
+pub async fn list_listeners(State(state): State<AppState>) -> Json<Vec<ListenerView>> {
+    let listeners = state.listeners.load();
+    Json(listeners.iter().map(ListenerView::from).collect())
+}
+
+pub async fn list_plugins() -> Json<serde_json::Value> {
+    let plugins = pulsegw_plugins::builtin_plugin_catalog();
+    Json(serde_json::json!({ "plugins": plugins }))
 }
 
 pub async fn list_routes(State(state): State<AppState>) -> Json<Vec<Route>> {

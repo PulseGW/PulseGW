@@ -18,9 +18,11 @@ Bearer token = YAML `admin.token` or `PULSEGW_ADMIN_TOKEN`, **or** (when configu
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/admin/health` | Liveness + route/upstream counts |
+| GET | `/admin/health` | Liveness + counts + `persist_to_disk` / `writable` / `surface` |
 | GET | `/admin/auth/methods` | `{ "token": true, "oidc": {…}\|null }` |
 | GET | `/admin/metrics` | Prometheus text |
+| GET | `/admin/plugins` | Built-in plugin schemas for Admin UI forms |
+| GET | `/admin/listeners` | Read-only listener binds (TLS / protocol) |
 | GET/POST | `/admin/routes` | List / upsert |
 | GET/PUT/DELETE | `/admin/routes/{id}` | CRUD |
 | GET/POST | `/admin/upstreams` | List / upsert |
