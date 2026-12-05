@@ -3,9 +3,10 @@ use std::net::ToSocketAddrs;
 use std::time::Duration;
 
 use pulsegw_core::{AppState, DiscoveryConfig, DiscoveryType, RoutingTable, UpstreamNode};
+use serde::Deserialize;
 use tracing::{debug, warn};
 
-/// Spawn DNS discovery loops that refresh upstream peers in the routing table.
+/// Spawn DNS / Consul discovery loops that refresh upstream peers.
 pub fn spawn_discovery_watchers(state: AppState) {
     tokio::spawn(async move {
         loop {
@@ -56,6 +57,12 @@ pub fn spawn_discovery_watchers(state: AppState) {
 async fn resolve_discovery(disc: &DiscoveryConfig) -> Result<Vec<UpstreamNode>, String> {
     match disc.kind {
         DiscoveryType::Dns => resolve_dns(disc).await,
+        DiscoveryType::Consul => {
+            let disc = disc.clone();
+            tokio::task::spawn_blocking(move || resolve_consul_blocking(&disc))
+                .await
+                .map_err(|e| format!("consul join: {e}"))?
+        }
     }
 }
 
@@ -63,7 +70,6 @@ async fn resolve_dns(disc: &DiscoveryConfig) -> Result<Vec<UpstreamNode>, String
     let name = disc.name.clone();
     let port = disc.port;
     let addrs = tokio::task::spawn_blocking(move || {
-        // lookup_host needs a socket addr form; append port for ToSocketAddrs.
         (name.as_str(), port)
             .to_socket_addrs()
             .map(|iter| iter.map(|a| a.ip().to_string()).collect::<BTreeSet<_>>())
@@ -80,6 +86,74 @@ async fn resolve_dns(disc: &DiscoveryConfig) -> Result<Vec<UpstreamNode>, String
             weight: 1,
         })
         .collect())
+}
+
+#[derive(Debug, Deserialize)]
+struct ConsulHealthService {
+    #[serde(rename = "Service")]
+    service: ConsulService,
+}
+
+#[derive(Debug, Deserialize)]
+struct ConsulService {
+    #[serde(rename = "Address", default)]
+    address: String,
+    #[serde(rename = "Port", default)]
+    port: u16,
+}
+
+fn resolve_consul_blocking(disc: &DiscoveryConfig) -> Result<Vec<UpstreamNode>, String> {
+    let base = disc
+        .consul_url
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "consul_url is required for type: consul".to_string())?
+        .trim_end_matches('/');
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut req = client
+        .get(format!("{base}/v1/health/service/{}", disc.name))
+        .query(&[("passing", "true")]);
+    if let Some(dc) = disc.consul_datacenter.as_deref().filter(|s| !s.is_empty()) {
+        req = req.query(&[("dc", dc)]);
+    }
+    if let Some(tag) = disc.consul_tag.as_deref().filter(|s| !s.is_empty()) {
+        req = req.query(&[("tag", tag)]);
+    }
+    if let Some(token) = disc.consul_token.as_deref().filter(|s| !s.is_empty()) {
+        req = req.header("X-Consul-Token", token);
+    }
+
+    let entries: Vec<ConsulHealthService> = req
+        .send()
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.json())
+        .map_err(|e| format!("consul fetch: {e}"))?;
+
+    let mut nodes = Vec::new();
+    let mut seen = BTreeSet::new();
+    for entry in entries {
+        let host = entry.service.address;
+        if host.is_empty() {
+            continue;
+        }
+        let port = if entry.service.port == 0 {
+            disc.port
+        } else {
+            entry.service.port
+        };
+        if seen.insert((host.clone(), port)) {
+            nodes.push(UpstreamNode {
+                host,
+                port,
+                weight: 1,
+            });
+        }
+    }
+    Ok(nodes)
 }
 
 async fn apply_discovered_nodes(
@@ -110,7 +184,6 @@ async fn apply_discovered_nodes(
     let Some(up) = cfg.upstreams.iter_mut().find(|u| u.id == upstream_id) else {
         return Ok(());
     };
-    // Keep discovery config; replace nodes with resolved peers.
     up.nodes = nodes;
 
     let new_table =

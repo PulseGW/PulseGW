@@ -62,12 +62,37 @@ pub struct TlsConfig {
     pub client_ca_file: Option<String>,
 }
 
+/// Optional OIDC resource-server settings for Admin API bearer JWTs.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdminOidcConfig {
+    /// `https://idp/.well-known/openid-configuration`
+    pub discovery_url: String,
+    /// OIDC client id (also used by Admin UI SPA login).
+    pub client_id: String,
+    /// Expected `iss` (defaults to discovery `issuer` when omitted).
+    #[serde(default)]
+    pub issuer: Option<String>,
+    /// Expected `aud` on access/id tokens.
+    #[serde(default)]
+    pub audience: Option<String>,
+    /// Scopes requested by Admin UI (default `openid profile`).
+    #[serde(default = "default_admin_oidc_scopes")]
+    pub scopes: String,
+}
+
+fn default_admin_oidc_scopes() -> String {
+    "openid profile".into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AdminConfig {
     #[serde(default = "default_admin_address")]
     pub address: String,
     #[serde(default = "default_admin_token")]
     pub token: String,
+    /// When set, Admin API also accepts Bearer JWTs validated via OIDC JWKS.
+    #[serde(default)]
+    pub oidc: Option<AdminOidcConfig>,
 }
 
 impl Default for AdminConfig {
@@ -75,6 +100,7 @@ impl Default for AdminConfig {
         Self {
             address: default_admin_address(),
             token: default_admin_token(),
+            oidc: None,
         }
     }
 }
