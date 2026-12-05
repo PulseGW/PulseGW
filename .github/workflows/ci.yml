@@ -27,7 +27,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install oha
-        run: cargo install oha --locked
+        run: |
+          curl -sSL -o /usr/local/bin/oha \
+            https://github.com/hatoo/oha/releases/download/v1.17.0/oha-linux-amd64
+          chmod +x /usr/local/bin/oha
+          oha --version
       - name: Build release binary
         run: cargo build --release -p pulsegw
       - name: Start mock upstream
