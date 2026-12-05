@@ -14,8 +14,10 @@ mod proxy_rewrite;
 mod quota;
 mod rate_limit;
 mod request_id;
+mod request_validation;
 mod response_cache;
 mod retry;
+mod waf_basic;
 
 pub use acl::*;
 pub use ai_proxy::*;
@@ -33,8 +35,10 @@ pub use proxy_rewrite::*;
 pub use quota::*;
 pub use rate_limit::*;
 pub use request_id::*;
+pub use request_validation::*;
 pub use response_cache::*;
 pub use retry::*;
+pub use waf_basic::*;
 
 use http::{header, Response, StatusCode};
 

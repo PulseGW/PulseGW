@@ -10,6 +10,8 @@ Attach plugins on routes (`plugins: [{ name, enabled, config }]`). Chains are bu
 | `cors` | CORS |
 | `rate-limit` | RPS / burst (`key_by: global\|consumer`); Redis via `redis_url` or `PULSEGW_REDIS_URL` (lazy connect); 429 + `X-RateLimit-*` |
 | `quota` | Soft QPS / concurrent / monthly / AI-token caps (`key_by: tenant\|consumer\|route`); uses tenant `quotas` when `key_by: tenant` |
+| `request-validation` | Methods, required headers, content-types, `max_body_bytes`, lite JSON Schema; `mode: block\|detect` |
+| `waf-basic` | URI/header size, path traversal, SQLi/XSS signatures; `mode: block\|detect`; metric `pulsegw_waf_blocked_total` |
 | `api-key-auth` | Static API keys |
 | `key-auth` | Consumer directory keys |
 | `acl` | Consumer allow/deny |

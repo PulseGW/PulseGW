@@ -10,7 +10,8 @@ use crate::builtin::{
     AclFactory, AiProxyFactory, ApiKeyAuthFactory, CanaryFactory, CorsFactory, ExtPluginFactory,
     FaultInjectionFactory, IpRestrictionFactory, JwtAuthFactory, KeyAuthFactory, LoggingFactory,
     OidcAuthFactory, ProxyRewriteFactory, QuotaFactory, QuotaRuntime, RateLimitFactory,
-    RequestIdFactory, ResponseCacheFactory, RetryFactory,
+    RequestIdFactory, RequestValidationFactory, ResponseCacheFactory, RetryFactory,
+    WafBasicFactory,
 };
 use crate::error::{PluginError, PluginResult};
 use crate::ext::{LuaPluginFactory, WasmPluginFactory};
@@ -66,6 +67,8 @@ impl PluginRegistry {
         reg.register(Arc::new(ProxyRewriteFactory));
         reg.register(Arc::new(RequestIdFactory));
         reg.register(Arc::new(IpRestrictionFactory));
+        reg.register(Arc::new(RequestValidationFactory));
+        reg.register(Arc::new(WafBasicFactory));
         reg.register(Arc::new(RetryFactory));
         reg.register(Arc::new(AiProxyFactory));
         reg.register(Arc::new(CanaryFactory));
