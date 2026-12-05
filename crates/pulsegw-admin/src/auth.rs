@@ -248,7 +248,7 @@ pub async fn require_bearer(
     }
 
     let admin = state.app.admin_config.load();
-    let principal = if bearer == admin.token.as_str() {
+    let mut principal = if bearer == admin.token.as_str() {
         AdminPrincipal::break_glass_token()
     } else if let Some(ref oidc) = admin.oidc {
         let oidc = oidc.clone();
@@ -271,6 +271,9 @@ pub async fn require_bearer(
     } else {
         return unauthorized();
     };
+
+    let tenants = state.app.tenants.load();
+    crate::tenancy::populate_principal_tenants(&mut principal, tenants.as_ref());
 
     let needed = required_role(req.method(), path);
     if !principal.allows(needed) {

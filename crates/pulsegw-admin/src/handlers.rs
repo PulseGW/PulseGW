@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -17,6 +17,8 @@ use crate::principal::AdminPrincipal;
 use crate::router::AdminAppState;
 use crate::store::{self, with_config_version_header};
 use crate::surface::AdminSurface;
+use crate::tenancy::{ensure_write_resource, filter_by_tenant_read};
+use crate::tenants_api::{active_tenant_filter, TenantQuery};
 use pulsegw_config::{redact_consumer, redact_route};
 
 #[derive(Serialize)]
@@ -120,31 +122,42 @@ pub async fn list_plugins() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "plugins": plugins }))
 }
 
-pub async fn list_routes(State(state): State<AdminAppState>) -> Json<Vec<Route>> {
+pub async fn list_routes(
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
+    Query(query): Query<TenantQuery>,
+) -> Json<Vec<Route>> {
+    let filter = active_tenant_filter(&headers, &query);
     let table = state.app.load_table();
     let routes: Vec<Route> = table
         .route_order
         .iter()
-        .filter_map(|id| table.routes.get(id).map(|r| redact_route(r)))
+        .filter_map(|id| table.routes.get(id).map(|r| (**r).clone()))
         .collect();
-    Json(routes)
+    let routes = filter_by_tenant_read(&principal, filter.as_deref(), routes, |r| {
+        r.tenant.as_deref()
+    });
+    Json(routes.into_iter().map(|r| redact_route(&r)).collect())
 }
 
 pub async fn get_route(
     State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
     Path(id): Path<String>,
-) -> Result<Json<Route>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Json<Route>, Response> {
     let table = state.app.load_table();
-    table
-        .routes
-        .get(&id)
-        .map(|r| Json(redact_route(r)))
-        .ok_or_else(|| {
-            (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({"error":"route not found"})),
-            )
-        })
+    let Some(route) = table.routes.get(&id).map(|r| (**r).clone()) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":"route not found"})),
+        )
+            .into_response());
+    };
+    if !principal.can_read_tenant(route.tenant.as_deref()) {
+        return Err(crate::tenancy::forbid_tenant());
+    }
+    Ok(Json(redact_route(&route)))
 }
 
 pub async fn upsert_route(
@@ -154,6 +167,9 @@ pub async fn upsert_route(
     Json(route): Json<Route>,
 ) -> Response {
     if let Err(resp) = store::check_if_match(&headers, &state.store) {
+        return resp;
+    }
+    if let Err(resp) = ensure_write_resource(&principal, route.tenant.as_deref()) {
         return resp;
     }
     let _guard = state.app.write_lock.lock().await;
@@ -199,15 +215,17 @@ pub async fn delete_route(
     let (mut routes, upstreams) = table.to_config_routes_upstreams();
     drop(table);
 
-    let before = routes.len();
-    routes.retain(|r| r.id != id);
-    if routes.len() == before {
+    let Some(existing) = routes.iter().find(|r| r.id == id) else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error":"route not found"})),
         )
             .into_response();
+    };
+    if let Err(resp) = ensure_write_resource(&principal, existing.tenant.as_deref()) {
+        return resp;
     }
+    routes.retain(|r| r.id != id);
 
     let authored = match rebuild_and_store(&state, routes, upstreams) {
         Ok(cfg) => cfg,
@@ -226,10 +244,21 @@ pub async fn delete_route(
     )
 }
 
-pub async fn list_upstreams(State(state): State<AdminAppState>) -> Json<Vec<Upstream>> {
+pub async fn list_upstreams(
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
+    Query(query): Query<TenantQuery>,
+) -> Json<Vec<Upstream>> {
+    let filter = active_tenant_filter(&headers, &query);
     let table = state.app.load_table();
     let (_, upstreams) = table.to_config_routes_upstreams();
-    Json(upstreams)
+    Json(filter_by_tenant_read(
+        &principal,
+        filter.as_deref(),
+        upstreams,
+        |u| u.tenant.as_deref(),
+    ))
 }
 
 #[derive(Serialize)]
@@ -371,6 +400,7 @@ pub fn reload_from_disk(
     // Token may rotate without rebind; listeners/admin.address require process restart.
     state.admin_config.store(std::sync::Arc::new(cfg.admin));
     state.store_consumers(cfg.consumers);
+    state.store_tenants(cfg.tenants);
     state.store_table(new_table);
     info!(path = %path.display(), routes, upstreams, consumers, "config reloaded from disk");
     Ok(ReloadResponse {
@@ -383,20 +413,22 @@ pub fn reload_from_disk(
 
 pub async fn get_upstream(
     State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
     Path(id): Path<String>,
-) -> Result<Json<Upstream>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Json<Upstream>, Response> {
     let table = state.app.load_table();
     let (_, upstreams) = table.to_config_routes_upstreams();
-    upstreams
-        .into_iter()
-        .find(|u| u.id == id)
-        .map(Json)
-        .ok_or_else(|| {
-            (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({"error":"upstream not found"})),
-            )
-        })
+    let Some(upstream) = upstreams.into_iter().find(|u| u.id == id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":"upstream not found"})),
+        )
+            .into_response());
+    };
+    if !principal.can_read_tenant(upstream.tenant.as_deref()) {
+        return Err(crate::tenancy::forbid_tenant());
+    }
+    Ok(Json(upstream))
 }
 
 pub async fn upsert_upstream(
@@ -406,6 +438,9 @@ pub async fn upsert_upstream(
     Json(upstream): Json<Upstream>,
 ) -> Response {
     if let Err(resp) = store::check_if_match(&headers, &state.store) {
+        return resp;
+    }
+    if let Err(resp) = ensure_write_resource(&principal, upstream.tenant.as_deref()) {
         return resp;
     }
     let _guard = state.app.write_lock.lock().await;
@@ -451,6 +486,17 @@ pub async fn delete_upstream(
     let (routes, mut upstreams) = table.to_config_routes_upstreams();
     drop(table);
 
+    let Some(existing) = upstreams.iter().find(|u| u.id == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":"upstream not found"})),
+        )
+            .into_response();
+    };
+    if let Err(resp) = ensure_write_resource(&principal, existing.tenant.as_deref()) {
+        return resp;
+    }
+
     if routes.iter().any(|r| r.upstream_id == id) {
         return (
             StatusCode::CONFLICT,
@@ -459,15 +505,7 @@ pub async fn delete_upstream(
             .into_response();
     }
 
-    let before = upstreams.len();
     upstreams.retain(|u| u.id != id);
-    if upstreams.len() == before {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error":"upstream not found"})),
-        )
-            .into_response();
-    }
 
     let authored = match rebuild_and_store(&state, routes, upstreams) {
         Ok(cfg) => cfg,
@@ -486,16 +524,19 @@ pub async fn delete_upstream(
     )
 }
 
-pub async fn list_consumers(State(state): State<AdminAppState>) -> Json<Vec<Consumer>> {
-    let mut consumers: Vec<Consumer> = state
-        .app
-        .consumers
-        .load()
-        .values()
-        .map(redact_consumer)
-        .collect();
+pub async fn list_consumers(
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
+    Query(query): Query<TenantQuery>,
+) -> Json<Vec<Consumer>> {
+    let filter = active_tenant_filter(&headers, &query);
+    let consumers: Vec<Consumer> = state.app.consumers.load().values().cloned().collect();
+    let mut consumers = filter_by_tenant_read(&principal, filter.as_deref(), consumers, |c| {
+        c.tenant.as_deref()
+    });
     consumers.sort_by(|a, b| a.username.cmp(&b.username));
-    Json(consumers)
+    Json(consumers.into_iter().map(|c| redact_consumer(&c)).collect())
 }
 
 pub async fn upsert_consumer(
@@ -512,6 +553,9 @@ pub async fn upsert_consumer(
             .into_response();
     }
     if let Err(resp) = store::check_if_match(&headers, &state.store) {
+        return resp;
+    }
+    if let Err(resp) = ensure_write_resource(&principal, consumer.tenant.as_deref()) {
         return resp;
     }
     let _guard = state.app.write_lock.lock().await;
@@ -553,15 +597,17 @@ pub async fn delete_consumer(
     }
     let _guard = state.app.write_lock.lock().await;
     let mut consumers: Vec<Consumer> = state.app.consumers.load().values().cloned().collect();
-    let before = consumers.len();
-    consumers.retain(|c| c.username != username);
-    if consumers.len() == before {
+    let Some(existing) = consumers.iter().find(|c| c.username == username) else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error":"consumer not found"})),
         )
             .into_response();
+    };
+    if let Err(resp) = ensure_write_resource(&principal, existing.tenant.as_deref()) {
+        return resp;
     }
+    consumers.retain(|c| c.username != username);
     let authored = match persist_full(&state, None, None, Some(consumers)) {
         Ok(cfg) => cfg,
         Err(err) => return err.into_response(),
@@ -656,6 +702,7 @@ fn persist_full(
     let authored = GatewayConfig {
         listeners: baseline.listeners,
         admin: baseline.admin,
+        tenants: baseline.tenants,
         routes,
         upstreams,
         consumers,

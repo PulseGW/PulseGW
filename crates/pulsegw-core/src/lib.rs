@@ -6,6 +6,7 @@ mod error;
 mod peer;
 mod route;
 mod state;
+mod tenant;
 mod upstream;
 
 pub use config::*;
@@ -14,4 +15,5 @@ pub use error::*;
 pub use peer::*;
 pub use route::*;
 pub use state::*;
+pub use tenant::*;
 pub use upstream::*;

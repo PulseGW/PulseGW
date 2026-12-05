@@ -10,6 +10,8 @@ mod router;
 mod secrets_api;
 mod store;
 mod surface;
+mod tenancy;
+mod tenants_api;
 
 pub use handlers::{reload_from_disk, ReloadResponse};
 pub use principal::{AdminAuthKind, AdminPrincipal};

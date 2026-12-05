@@ -31,6 +31,7 @@ async fn spawn_admin() -> SocketAddr {
             oidc: None,
             rbac: None,
         },
+        tenants: vec![],
         routes: vec![Route {
             id: "echo".into(),
             uri: "/echo".into(),
@@ -39,7 +40,8 @@ async fn spawn_admin() -> SocketAddr {
             upstream_id: "echo".into(),
             plugins: vec![],
             priority: 0,
-            timeout: None,
+timeout: None,
+        tenant: None,
         }],
         upstreams: vec![Upstream {
             id: "echo".into(),
@@ -56,12 +58,14 @@ async fn spawn_admin() -> SocketAddr {
             sticky_cookie: None,
             client_cert_file: None,
             client_key_file: None,
-            discovery: None,
+discovery: None,
+        tenant: None,
         }],
         consumers: vec![Consumer {
             username: "alice".into(),
             api_key: "env:PULSEGW_SECRET_ITEST_KEY".into(),
             labels: Default::default(),
+        tenant: None,
         }],
     };
     let table = RoutingTable::build(&cfg).unwrap();

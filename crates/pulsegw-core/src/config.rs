@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::consumer::Consumer;
 use crate::route::Route;
+use crate::tenant::Tenant;
 use crate::upstream::Upstream;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -10,6 +11,8 @@ pub struct GatewayConfig {
     pub listeners: Vec<ListenerConfig>,
     #[serde(default)]
     pub admin: AdminConfig,
+    #[serde(default)]
+    pub tenants: Vec<Tenant>,
     #[serde(default)]
     pub routes: Vec<Route>,
     #[serde(default)]

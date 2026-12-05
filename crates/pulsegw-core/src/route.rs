@@ -23,6 +23,9 @@ pub struct Route {
     pub priority: i32,
     #[serde(default)]
     pub timeout: Option<TimeoutConfig>,
+    /// Owning workspace (`None` / omitted = global).
+    #[serde(default)]
+    pub tenant: Option<String>,
 }
 
 impl Route {

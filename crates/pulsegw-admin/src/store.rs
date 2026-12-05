@@ -215,6 +215,7 @@ mod tests {
                 upstream_id: None,
             }],
             admin: AdminConfig::default(),
+            tenants: vec![],
             routes: vec![],
             upstreams: vec![],
             consumers: vec![],

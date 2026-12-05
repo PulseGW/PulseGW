@@ -130,4 +130,7 @@ pub struct Upstream {
     /// Optional DNS (or future Consul) discovery replacing/extending static nodes.
     #[serde(default)]
     pub discovery: Option<DiscoveryConfig>,
+    /// Owning workspace (`None` / omitted = global).
+    #[serde(default)]
+    pub tenant: Option<String>,
 }

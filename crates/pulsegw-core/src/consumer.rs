@@ -8,4 +8,7 @@ pub struct Consumer {
     pub api_key: String,
     #[serde(default)]
     pub labels: std::collections::HashMap<String, String>,
+    /// Owning workspace (`None` / omitted = global).
+    #[serde(default)]
+    pub tenant: Option<String>,
 }

@@ -30,6 +30,7 @@ fn sample_config(admin_port: u16) -> GatewayConfig {
             oidc: None,
             rbac: None,
         },
+        tenants: vec![],
         routes: vec![Route {
             id: "echo".into(),
             uri: "/echo".into(),
@@ -38,7 +39,8 @@ fn sample_config(admin_port: u16) -> GatewayConfig {
             upstream_id: "echo".into(),
             plugins: vec![],
             priority: 0,
-            timeout: None,
+timeout: None,
+        tenant: None,
         }],
         upstreams: vec![Upstream {
             id: "echo".into(),
@@ -55,7 +57,8 @@ fn sample_config(admin_port: u16) -> GatewayConfig {
             sticky_cookie: None,
             client_cert_file: None,
             client_key_file: None,
-            discovery: None,
+discovery: None,
+        tenant: None,
         }],
         consumers: vec![],
     }

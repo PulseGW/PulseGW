@@ -32,6 +32,7 @@ pub struct UpstreamRuntime {
     pub client_cert_file: Option<String>,
     pub client_key_file: Option<String>,
     pub discovery: Option<DiscoveryConfig>,
+    pub tenant: Option<String>,
 }
 
 impl UpstreamRuntime {
@@ -82,6 +83,7 @@ impl UpstreamRuntime {
             client_cert_file: upstream.client_cert_file.clone(),
             client_key_file: upstream.client_key_file.clone(),
             discovery: upstream.discovery.clone(),
+            tenant: upstream.tenant.clone(),
         })
     }
 
@@ -303,6 +305,7 @@ impl RoutingTable {
                 client_cert_file: rt.client_cert_file.clone(),
                 client_key_file: rt.client_key_file.clone(),
                 discovery: rt.discovery.clone(),
+                tenant: rt.tenant.clone(),
             })
             .collect();
 
@@ -361,6 +364,8 @@ pub struct AppState {
     pub admin_config: Arc<ArcSwap<AdminConfig>>,
     /// api_key → consumer directory for `key-auth`.
     pub consumers: Arc<ArcSwap<HashMap<String, Consumer>>>,
+    /// Control-plane workspaces (Admin multi-tenancy).
+    pub tenants: Arc<ArcSwap<Vec<crate::tenant::Tenant>>>,
 }
 
 impl AppState {
@@ -385,6 +390,7 @@ impl AppState {
                 rbac: None,
             })),
             consumers: Arc::new(ArcSwap::from_pointee(HashMap::new())),
+            tenants: Arc::new(ArcSwap::from_pointee(Vec::new())),
         }
     }
 
@@ -402,6 +408,7 @@ impl AppState {
             listeners: Arc::new(ArcSwap::from_pointee(config.listeners.clone())),
             admin_config: Arc::new(ArcSwap::from_pointee(config.admin.clone())),
             consumers: Arc::new(ArcSwap::from_pointee(consumer_key_index(&config.consumers))),
+            tenants: Arc::new(ArcSwap::from_pointee(config.tenants.clone())),
         }
     }
 
@@ -424,6 +431,10 @@ impl AppState {
             .store(Arc::new(consumer_key_index(&consumers)));
     }
 
+    pub fn store_tenants(&self, tenants: Vec<crate::tenant::Tenant>) {
+        self.tenants.store(Arc::new(tenants));
+    }
+
     pub fn current_gateway_config(&self) -> GatewayConfig {
         let table = self.load_table();
         let (routes, upstreams) = table.to_config_routes_upstreams();
@@ -431,6 +442,7 @@ impl AppState {
         GatewayConfig {
             listeners: (**self.listeners.load()).clone(),
             admin: (**self.admin_config.load()).clone(),
+            tenants: (**self.tenants.load()).clone(),
             routes,
             upstreams,
             consumers,
@@ -455,6 +467,7 @@ mod tests {
                 upstream_id: None,
             }],
             admin: Default::default(),
+            tenants: vec![],
             routes: vec![Route {
                 id: "r1".into(),
                 uri: "/api/*".into(),
@@ -463,7 +476,8 @@ mod tests {
                 upstream_id: "u1".into(),
                 plugins: vec![],
                 priority: 0,
-                timeout: None,
+timeout: None,
+            tenant: None,
             }],
             upstreams: vec![Upstream {
                 id: "u1".into(),
@@ -480,7 +494,8 @@ mod tests {
                 sticky_cookie: None,
                 client_cert_file: None,
                 client_key_file: None,
-                discovery: None,
+discovery: None,
+            tenant: None,
             }],
             consumers: vec![],
         }
@@ -511,7 +526,8 @@ mod tests {
                 upstream_id: "u1".into(),
                 plugins: vec![],
                 priority: 10,
-                timeout: None,
+timeout: None,
+            tenant: None,
             },
             Route {
                 id: "high".into(),
@@ -521,7 +537,8 @@ mod tests {
                 upstream_id: "u1".into(),
                 plugins: vec![],
                 priority: 100,
-                timeout: None,
+timeout: None,
+            tenant: None,
             },
             Route {
                 id: "other".into(),
@@ -531,7 +548,8 @@ mod tests {
                 upstream_id: "u1".into(),
                 plugins: vec![],
                 priority: 50,
-                timeout: None,
+timeout: None,
+            tenant: None,
             },
         ];
         let table = RoutingTable::build(&cfg).unwrap();
@@ -583,7 +601,8 @@ mod tests {
             sticky_cookie: None,
             client_cert_file: None,
             client_key_file: None,
-            discovery: None,
+discovery: None,
+        tenant: None,
         };
         let rt = UpstreamRuntime::from_upstream(&up).unwrap();
         let mut counts = [0u32; 2];
@@ -619,7 +638,8 @@ mod tests {
             sticky_cookie: None,
             client_cert_file: None,
             client_key_file: None,
-            discovery: None,
+discovery: None,
+        tenant: None,
         };
         let rt = UpstreamRuntime::from_upstream(&up).unwrap();
         rt.peers[0].acquire();

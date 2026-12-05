@@ -15,6 +15,7 @@
 - [Admin RBAC & audit](./rbac.md)
 - [Versioned config store](./config-store.md)
 - [Secrets](./secrets.md)
+- [Multi-tenancy](./tenancy.md)
 - [Service discovery](./discovery.md)
 - [Operations](./operations.md)
 

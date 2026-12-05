@@ -325,6 +325,7 @@ pub fn install_authored_config(
         .admin_config
         .store(std::sync::Arc::new(resolved.admin.clone()));
     state.app.store_consumers(resolved.consumers.clone());
+    state.app.store_tenants(authored.tenants.clone());
     state.app.store_table(new_table);
     Ok(())
 }

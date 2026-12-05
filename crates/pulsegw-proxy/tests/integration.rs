@@ -229,7 +229,8 @@ async fn admin_hot_reload_adds_route() {
         upstream_id: "echo".into(),
         plugins: vec![],
         priority: 5,
-        timeout: None,
+timeout: None,
+    tenant: None,
     };
     let (status, _) = admin_request(
         "POST",
@@ -348,7 +349,8 @@ fn routing_table_rejects_duplicate_route() {
         sticky_cookie: None,
         client_cert_file: None,
         client_key_file: None,
-        discovery: None,
+discovery: None,
+    tenant: None,
     };
     let route = Route {
         id: "r".into(),
@@ -358,7 +360,8 @@ fn routing_table_rejects_duplicate_route() {
         upstream_id: "u".into(),
         plugins: vec![],
         priority: 0,
-        timeout: None,
+timeout: None,
+    tenant: None,
     };
     let cfg = pulsegw_core::GatewayConfig {
         listeners: vec![pulsegw_core::ListenerConfig {
@@ -368,6 +371,7 @@ fn routing_table_rejects_duplicate_route() {
             upstream_id: None,
         }],
         admin: Default::default(),
+        tenants: vec![],
         routes: vec![route.clone(), route],
         upstreams: vec![up],
         consumers: vec![],
@@ -456,7 +460,8 @@ async fn persists_admin_route_to_disk() {
         upstream_id: "echo".into(),
         plugins: vec![],
         priority: 1,
-        timeout: None,
+timeout: None,
+    tenant: None,
     };
     let (status, _) = admin_request(
         "POST",

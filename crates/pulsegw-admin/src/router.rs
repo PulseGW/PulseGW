@@ -29,6 +29,9 @@ use crate::secrets_api::{
 };
 use crate::store::VersionedConfigStore;
 use crate::surface::AdminSurface;
+use crate::tenants_api::{
+    delete_tenant, get_tenant, list_tenants, put_tenant_members, upsert_tenant,
+};
 use pulsegw_config::SecretRegistry;
 
 #[derive(Clone)]
@@ -126,6 +129,17 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
 
     if surface == AdminSurface::Full {
         router = router
+            .route("/admin/tenants", get(list_tenants).post(upsert_tenant))
+            .route(
+                "/admin/tenants/{id}",
+                get(get_tenant)
+                    .put(upsert_tenant_path)
+                    .delete(delete_tenant),
+            )
+            .route(
+                "/admin/tenants/{id}/members",
+                axum::routing::put(put_tenant_members),
+            )
             .route(
                 "/admin/secrets/bindings",
                 axum::routing::post(upsert_secret_binding),
@@ -174,6 +188,8 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
             );
     } else {
         router = router
+            .route("/admin/tenants", get(list_tenants))
+            .route("/admin/tenants/{id}", get(get_tenant))
             .route("/admin/routes", get(list_routes))
             .route("/admin/routes/{id}", get(get_route))
             .route("/admin/upstreams", get(list_upstreams))
@@ -208,6 +224,17 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
                 .expose_headers(Any),
         )
         .with_state(state)
+}
+
+async fn upsert_tenant_path(
+    State(state): State<AdminAppState>,
+    Extension(principal): Extension<AdminPrincipal>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(mut body): Json<crate::tenants_api::UpsertTenantBody>,
+) -> axum::response::Response {
+    body.id = id;
+    upsert_tenant(State(state), Extension(principal), headers, Json(body)).await
 }
 
 async fn upsert_route_path(
