@@ -24,6 +24,7 @@
 - [SAML & SCIM](./saml-scim.md)
 - [Compliance pack](./compliance.md)
 - [Air-gap / LTS](./airgap.md)
+- [Enterprise demo](./demo-enterprise.md)
 - [Service discovery](./discovery.md)
 - [Operations](./operations.md)
 
