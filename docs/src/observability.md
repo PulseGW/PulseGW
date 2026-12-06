@@ -30,4 +30,15 @@ Set `OTEL_EXPORTER_OTLP_ENDPOINT` (e.g. `http://otel-collector:4317`) to export 
 
 ## Logging
 
-`RUST_LOG` (default `info`). Structured via `tracing`. Plugin access logs from `logging` plugin.
+`RUST_LOG` (default `info`). Structured via `tracing`. Plugin access logs from `logging` plugin (`sample_rate` 0.0–1.0 to cut hot-path I/O).
+
+## Upstream connection pool
+
+Outbound Hyper client (env, process start):
+
+| Env | Default | Meaning |
+|-----|---------|---------|
+| `PULSEGW_POOL_MAX_IDLE_PER_HOST` | `64` | Idle keep-alive conns retained per upstream host |
+| `PULSEGW_POOL_IDLE_TIMEOUT_SECS` | `90` | Idle pooled connection lifetime |
+
+Raise idle pool on dedicated load hosts with many concurrent upstreams; laptop benches usually keep defaults.

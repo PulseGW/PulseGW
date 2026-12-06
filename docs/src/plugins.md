@@ -6,7 +6,7 @@ Attach plugins on routes (`plugins: [{ name, enabled, config }]`). Chains are bu
 
 | Name | Role |
 |------|------|
-| `logging` | Access log |
+| `logging` | Access log (`sample_rate` 0.0–1.0; default 1.0) |
 | `cors` | CORS |
 | `rate-limit` | RPS / burst (`key_by: global\|consumer`); Redis via `redis_url` or `PULSEGW_REDIS_URL` (lazy connect); 429 + `X-RateLimit-*` |
 | `quota` | Soft QPS / concurrent / monthly / AI-token caps (`key_by: tenant\|consumer\|route`); uses tenant `quotas` when `key_by: tenant` |
@@ -35,6 +35,17 @@ Attach plugins on routes (`plugins: [{ name, enabled, config }]`). Chains are bu
 Auth details: [Authentication](./authentication.md). Ext / WASM / Lua: dedicated chapters.
 
 ## Common config snippets
+
+### `logging`
+
+```yaml
+config:
+  log_request: true
+  log_response: true
+  sample_rate: 0.01   # 1% of requests (pairs request+response); default 1.0
+```
+
+High RPS: prefer `sample_rate` (or `RUST_LOG` above `info`) — full access logs dominate CPU/I/O (see [PERFORMANCE.md](../PERFORMANCE.md)).
 
 ### `rate-limit`
 

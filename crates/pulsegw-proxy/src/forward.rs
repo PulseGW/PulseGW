@@ -94,9 +94,30 @@ pub fn build_http_client(
     };
 
     Ok(Client::builder(TokioExecutor::new())
-        .pool_idle_timeout(Duration::from_secs(90))
-        .pool_max_idle_per_host(64)
+        .pool_idle_timeout(pool_idle_timeout())
+        .pool_max_idle_per_host(pool_max_idle_per_host())
         .build(https))
+}
+
+/// Idle keep-alive connections retained per upstream host.
+/// Override with `PULSEGW_POOL_MAX_IDLE_PER_HOST` (default 64).
+pub fn pool_max_idle_per_host() -> usize {
+    std::env::var("PULSEGW_POOL_MAX_IDLE_PER_HOST")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(64)
+}
+
+/// How long an idle pooled connection is kept.
+/// Override with `PULSEGW_POOL_IDLE_TIMEOUT_SECS` (default 90).
+pub fn pool_idle_timeout() -> Duration {
+    let secs = std::env::var("PULSEGW_POOL_IDLE_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n: &u64| n > 0)
+        .unwrap_or(90);
+    Duration::from_secs(secs)
 }
 
 pub fn strip_hop_by_hop(headers: &mut HeaderMap) {

@@ -103,11 +103,11 @@ Gözlem: `oha -z 30s -c 200` gateway üzerinden çok sayıda **502** üretti; di
 - [x] Hot path: route match öncesi `path`/`method`/`host` `String` alloc kaldırıldı (`server.rs`)
 - [ ] rate-limit düşük eşik (429 davranışı) — throughput değil, smoke
 - [ ] jwt RS256 / JWKS ve WASM/Lua satırları
-- [ ] Logging için opsiyonel sampling / varsayılan seviye ürün kararı
+- [x] Logging `sample_rate` (0.0–1.0, deterministik 1-in-N); katalog + docs
 
 ### P2 — Pool, backpressure, observability
 
-- [ ] Upstream idle pool boyutunu (ve gerekirse config’ten) yük profiline göre ayarla / dokümante et
+- [x] Upstream idle pool: `PULSEGW_POOL_MAX_IDLE_PER_HOST` (default 64), `PULSEGW_POOL_IDLE_TIMEOUT_SECS` (default 90)
 - [ ] Aşırı yükte anlamlı durum kodu (503 + Retry-After) vs bağlantı kopması
 - [ ] Bench sırasında `/admin/metrics` scrape: RPS, upstream latency, circuit open, error counter
 - [ ] Sustained soak: 10–15 dk `c=50`, RSS / FD sızıntısı yok

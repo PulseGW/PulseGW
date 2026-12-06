@@ -107,6 +107,13 @@ pub fn builtin_plugin_catalog() -> Vec<PluginSchema> {
             fields: vec![
                 field("log_request", FieldType::Boolean, "Log request", false, Some(json!(true))),
                 field("log_response", FieldType::Boolean, "Log response", false, Some(json!(true))),
+                field(
+                    "sample_rate",
+                    FieldType::Number,
+                    "Fraction of requests to log (0.0–1.0)",
+                    false,
+                    Some(json!(1.0)),
+                ),
             ],
             default_config: json!({}),
         },

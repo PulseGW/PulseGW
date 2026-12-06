@@ -99,7 +99,8 @@ routes:
     plugins:
       - name: logging
         enabled: true
-        config: {}
+        config:
+          # sample_rate: 0.01  # optional; default 1.0 (all requests)
       - name: cors
         enabled: true
         config:
