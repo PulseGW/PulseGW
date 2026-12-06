@@ -45,3 +45,4 @@
 - [Troubleshooting](./troubleshooting.md)
 - [Benchmarks](./benchmarks.md)
 - [Performance backlog](./performance.md)
+- [Profiling](./profiling.md)

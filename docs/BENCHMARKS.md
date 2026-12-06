@@ -75,6 +75,15 @@ wrk -t4 -c200 -d30s --latency http://127.0.0.1:8080/echo/
 
 On one laptop, `c=200` may hit ephemeral-port / buffer limits (`os error 49` / `55`) and produce `502`s — treat as harness noise unless reproduced on a dedicated load host.
 
+## Horizontal replicas
+
+```bash
+make bench-replicas
+# 2× gateway (:8081/:8082) + pulsegw-echo lb on :8080
+```
+
+Configs: `configs/gateway.bench.r1.yaml`, `configs/gateway.bench.r2.yaml`. On one laptop, LB RPS will not be ~2× a single replica (shared CPU/upstream); use separate hosts for additive capacity claims.
+
 ## TLS / HTTP/2
 
 ```bash

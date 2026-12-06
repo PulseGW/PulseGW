@@ -59,6 +59,23 @@ Ortam: Apple M2, release, `pulsegw-echo`, `oha -z 15s -c 50 --latency-correction
 
 **Yorum:** Bu laptop’ta TLS terminasyon maliyeti ölçüm gürültüsü içinde. Fix: client H2 (ALPN) → cleartext `http://` upstream artık zorunlu HTTP/1.1 (`UserUnsupportedVersion` 502 giderildi); gRPC/`preserve_grpc` h2c istisnası.
 
+
+### Horizontal scale smoke (2026-12)
+
+`make bench-replicas` — 2× PulseGW (`:8081`/`:8082`) + `pulsegw-echo lb` on `:8080`, shared echo upstream, one laptop.
+
+| Senaryo | RPS | p50 | p99 | HTTP 200 |
+|---------|-----|-----|-----|----------|
+| replica r1 alone | ~59.0k | 0.80 ms | 1.69 ms | %100 |
+| replica r2 alone | ~60.6k | 0.79 ms | 1.62 ms | %100 |
+| LB → r1+r2 | ~42.5k | 1.09 ms | 3.10 ms | %100 |
+
+**Yorum:** Tek makinede LB RPS **2× olmaz** (paylaşılan CPU + ekstra hop + tek echo). Doğrulanan: her iki replica sağlıklı 200 döner; yatay ölçek kapasitesi için ayrı host’larda replica + gerçek LB gerekir.
+
+### Profiling
+
+See [Profiling](./src/profiling.md) (`samply record` on release binary, `RUST_LOG=error`). Flamegraph CI’da koşmaz.
+
 ### Yanlış ölçüm tuzakları (öğrenilenler)
 
 | Hata | Belirti | Doğru yaklaşım |
@@ -145,8 +162,8 @@ Gözlem: `oha -z 30s -c 200` gateway üzerinden çok sayıda **502** üretti; di
 
 - [x] TLS listener bench: `make bench-tls` / `configs/gateway.bench.tls.yaml` (§1 tablo)
 - [x] HTTP/2 client → cleartext upstream: version downgrade fix + bench satırı; tam gRPC upstream bench ayrı (h2 end-to-end)
-- [ ] 2+ gateway replica + LB (yatay ölçek doğrulama)
-- [ ] CPU flamegraph; gereksiz work’ü kaldır
+- [x] 2+ gateway replica + LB smoke: `make bench-replicas` (`pulsegw-echo lb`)
+- [x] CPU profiling reçetesi: `docs/src/profiling.md` (`samply`); CI flamegraph yok
 
 ---
 

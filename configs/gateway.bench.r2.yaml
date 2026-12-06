@@ -1,0 +1,28 @@
+# Replica 2 for horizontal scale smoke (make bench-replicas).
+listeners:
+  - address: "127.0.0.1:8082"
+    protocol: http
+
+admin:
+  address: "127.0.0.1:9182"
+  token: "env:PULSEGW_ADMIN_TOKEN"
+
+upstreams:
+  - id: echo
+    scheme: http
+    lb: round_robin
+    nodes:
+      - host: 127.0.0.1
+        port: 9000
+        weight: 1
+
+routes:
+  - id: echo-route
+    uri: /echo/*
+    methods: [GET, POST, PUT, DELETE]
+    upstream_id: echo
+    priority: 10
+    timeout:
+      connect_ms: 3000
+      request_ms: 15000
+    plugins: []
