@@ -299,6 +299,30 @@ pub fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
         .expect("valid response")
 }
 
+/// 503 with `Retry-After` for temporary capacity / upstream unavailability.
+pub fn unavailable_response(msg: &str, retry_after_secs: u64) -> Response<BoxBody> {
+    let secs = retry_after_secs.max(1);
+    let body = format!(r#"{{"error":"{msg}"}}"#);
+    Response::builder()
+        .status(StatusCode::SERVICE_UNAVAILABLE)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::RETRY_AFTER, secs.to_string())
+        .body(full_body(Bytes::from(body)))
+        .expect("valid response")
+}
+
+/// Local resource exhaustion often surfaces as connect failures under load.
+pub fn is_local_overload_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("os error 49")
+        || lower.contains("os error 55")
+        || lower.contains("can't assign requested address")
+        || lower.contains("address not available")
+        || lower.contains("no buffer space")
+        || lower.contains("too many open files")
+        || lower.contains("resource temporarily unavailable")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ForwardError {
     #[error("invalid host: {0}")]
@@ -311,4 +335,30 @@ pub enum ForwardError {
     Body(String),
     #[error("upstream timeout")]
     Timeout,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_local_overload_error, unavailable_response};
+    use http::StatusCode;
+    use http_body_util::BodyExt;
+
+    #[test]
+    fn detects_local_overload_errors() {
+        assert!(is_local_overload_error("client error (Connect): Can't assign requested address (os error 49)"));
+        assert!(is_local_overload_error("No buffer space available (os error 55)"));
+        assert!(!is_local_overload_error("connection refused"));
+    }
+
+    #[tokio::test]
+    async fn unavailable_sets_retry_after() {
+        let resp = unavailable_response("no healthy upstream peers", 3);
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            resp.headers().get(http::header::RETRY_AFTER).unwrap(),
+            "3"
+        );
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(String::from_utf8_lossy(&body).contains("no healthy"));
+    }
 }

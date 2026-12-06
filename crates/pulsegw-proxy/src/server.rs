@@ -26,7 +26,7 @@ use tracing::{error, info, warn};
 
 use crate::forward::{
     build_client_with_connect_timeout, build_http_client, error_response, forward_request_with,
-    is_grpc_request, ForwardError, HttpClient,
+    is_grpc_request, is_local_overload_error, unavailable_response, ForwardError, HttpClient,
 };
 use crate::discovery::spawn_discovery_watchers;
 use crate::health::spawn_health_checkers;
@@ -288,7 +288,7 @@ impl ProxyServer {
                 Ok(p) => p,
                 Err(_) => {
                     record_upstream_error(&upstream.id);
-                    return error_response(StatusCode::BAD_GATEWAY, upstream.unavailability_reason());
+                    return unavailability_response(&upstream);
                 }
             };
             peer.acquire();
@@ -428,7 +428,7 @@ impl ProxyServer {
                     let reason = upstream.unavailability_reason();
                     warn!(error = %e, reason, "no eligible peers");
                     record_upstream_error(&upstream.id);
-                    return error_response(StatusCode::BAD_GATEWAY, reason);
+                    return unavailability_response(&upstream);
                 }
             };
             peer.acquire();
@@ -513,7 +513,11 @@ impl ProxyServer {
                 }
                 Some(ForwardError::Hyper(ref err)) => {
                     warn!(error = %err, "upstream connect/transport error");
-                    error_response(StatusCode::BAD_GATEWAY, "upstream connect error")
+                    if is_local_overload_error(err) {
+                        unavailable_response("upstream overloaded", 1)
+                    } else {
+                        error_response(StatusCode::BAD_GATEWAY, "upstream connect error")
+                    }
                 }
                 Some(ForwardError::InvalidHost(_)) | Some(ForwardError::InvalidUri(_)) => {
                     error_response(StatusCode::BAD_GATEWAY, "upstream invalid target")
@@ -558,6 +562,14 @@ impl ProxyServer {
             start.elapsed().as_secs_f64(),
         );
         response
+    }
+}
+
+fn unavailability_response(upstream: &UpstreamRuntime) -> Response<BoxBody> {
+    let reason = upstream.unavailability_reason();
+    match upstream.unavailability_retry_after_secs() {
+        Some(secs) => unavailable_response(reason, secs),
+        None => error_response(StatusCode::BAD_GATEWAY, reason),
     }
 }
 

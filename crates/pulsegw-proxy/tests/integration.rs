@@ -332,6 +332,51 @@ async fn circuit_breaker_opens_after_failures() {
     assert!(!peer.circuit_allows(Some(&cfg)));
 }
 
+#[tokio::test]
+async fn unhealthy_upstream_returns_503_retry_after() {
+    init_crypto();
+    let (proxy_listener, proxy_addr) = bind_ephemeral().await;
+    drop(proxy_listener);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    // Closed port — peer will be marked unhealthy before the request.
+    let yaml = yaml_for(1, proxy_addr.port(), 1);
+    let mut cfg = load_from_yaml(&yaml).unwrap();
+    cfg.listeners[0].address = proxy_addr.to_string();
+    let table = RoutingTable::build(&cfg).unwrap();
+    table
+        .upstreams
+        .get("echo")
+        .unwrap()
+        .peers[0]
+        .set_healthy(false);
+    let state = AppState::new(table, "t");
+    tokio::spawn(async move {
+        ProxyServer::new(state).serve(proxy_addr).await.unwrap();
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+        .build_http();
+    let req = Request::builder()
+        .uri(format!("http://{proxy_addr}/echo/hello"))
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let resp = client.request(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp.headers()
+            .get(http::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        String::from_utf8_lossy(&body).contains("no healthy upstream peers"),
+        "body={body:?}"
+    );
+}
+
 #[test]
 fn routing_table_rejects_duplicate_route() {
     let up = Upstream {

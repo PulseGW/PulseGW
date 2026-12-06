@@ -103,7 +103,7 @@ impl UpstreamRuntime {
     }
 
     /// Why no peer can be selected: health-check vs circuit breaker vs empty.
-    /// Useful for distinguishing 502 causes under load.
+    /// Useful for distinguishing 502/503 causes under load.
     pub fn unavailability_reason(&self) -> &'static str {
         if self.peers.is_empty() {
             return "no upstream peers configured";
@@ -120,6 +120,23 @@ impl UpstreamRuntime {
             return "all upstream circuits open";
         }
         "no eligible upstream peers"
+    }
+
+    /// Suggested `Retry-After` seconds when no peer is eligible.
+    /// Empty/misconfigured peers return `None` (permanent 502, do not retry-as-capacity).
+    pub fn unavailability_retry_after_secs(&self) -> Option<u64> {
+        match self.unavailability_reason() {
+            "no upstream peers configured" => None,
+            "all upstream circuits open" => {
+                let ms = self
+                    .circuit_breaker
+                    .as_ref()
+                    .map(|c| c.open_ms)
+                    .unwrap_or(10_000);
+                Some((ms.div_ceil(1000)).max(1))
+            }
+            _ => Some(1),
+        }
     }
 
     pub fn pick_peer_with_hint(&self, hint: &PeerPickHint) -> CoreResult<Arc<PeerState>> {
@@ -697,5 +714,40 @@ discovery: None,
         rt.peers[0].acquire();
         let peer = rt.pick_peer().unwrap();
         assert_eq!(peer.index, 1);
+    }
+
+    #[test]
+    fn unavailability_retry_after_for_capacity() {
+        let up = Upstream {
+            id: "u".into(),
+            nodes: vec![UpstreamNode {
+                host: "a".into(),
+                port: 1,
+                weight: 1,
+            }],
+            scheme: Scheme::Http,
+            lb: LbAlgorithm::RoundRobin,
+            health_check: None,
+            circuit_breaker: Some(crate::config::CircuitBreakerConfig {
+                failure_threshold: 1,
+                success_threshold: 1,
+                open_ms: 5_000,
+            }),
+            hash_on: None,
+            sticky_cookie: None,
+            client_cert_file: None,
+            client_key_file: None,
+            discovery: None,
+            tenant: None,
+        };
+        let rt = UpstreamRuntime::from_upstream(&up).unwrap();
+        rt.peers[0].set_healthy(false);
+        assert_eq!(rt.unavailability_reason(), "no healthy upstream peers");
+        assert_eq!(rt.unavailability_retry_after_secs(), Some(1));
+
+        rt.peers[0].set_healthy(true);
+        assert!(rt.peers[0].circuit_on_failure(rt.circuit_breaker.as_ref()));
+        assert_eq!(rt.unavailability_reason(), "all upstream circuits open");
+        assert_eq!(rt.unavailability_retry_after_secs(), Some(5));
     }
 }

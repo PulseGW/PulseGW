@@ -23,6 +23,16 @@ docker compose -f docker-compose.local.yml logs pulsegw --tail 50
    `curl -H "Authorization: Bearer …" http://127.0.0.1:9180/admin/upstreams/httpbin/peers`
 4. Watch logs for `health check error` / `NoHealthyPeers`
 
+## Proxy **502** vs **503**
+
+| Status | Meaning | Client hint |
+|--------|---------|-------------|
+| **502** | Upstream misconfig / connect/transport failure (`upstream connect error`, `upstream missing`, empty peers) | Fix upstream; not a capacity signal |
+| **503** + `Retry-After` | Temporary: no healthy peers, all circuits open, or local overload (`os error 49/55`) | Back off using `Retry-After` |
+| **504** | Upstream request timeout | Raise route `timeout` or fix slow backend |
+
+Body JSON `{"error":"…"}` names the reason (`no healthy upstream peers`, `all upstream circuits open`, `upstream overloaded`, …).
+
 ## Admin **401**
 
 - Wrong token (YAML vs `PULSEGW_ADMIN_TOKEN`)

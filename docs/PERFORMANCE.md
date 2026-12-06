@@ -108,7 +108,7 @@ Gözlem: `oha -z 30s -c 200` gateway üzerinden çok sayıda **502** üretti; di
 ### P2 — Pool, backpressure, observability
 
 - [x] Upstream idle pool: `PULSEGW_POOL_MAX_IDLE_PER_HOST` (default 64), `PULSEGW_POOL_IDLE_TIMEOUT_SECS` (default 90)
-- [ ] Aşırı yükte anlamlı durum kodu (503 + Retry-After) vs bağlantı kopması
+- [x] Aşırı yükte 503 + `Retry-After`: no healthy peers / circuits open; local overload connect (`os error 49/55` vb.) → `upstream overloaded`
 - [ ] Bench sırasında `/admin/metrics` scrape: RPS, upstream latency, circuit open, error counter
 - [ ] Sustained soak: 10–15 dk `c=50`, RSS / FD sızıntısı yok
 
