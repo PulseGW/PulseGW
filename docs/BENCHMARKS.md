@@ -4,28 +4,52 @@
 
 - [`oha`](https://github.com/hatoo/oha) — preferred HTTP load generator
 - [`wrk`](https://github.com/wg/wrk) — alternative
+- [`pulsegw-echo`](../bins/pulsegw-echo) — in-repo keep-alive HTTP/1.1 echo upstream (`make bench-echo`)
 
 ## Fair throughput (recommended)
 
-Use a **keep-alive** echo upstream and the plugin-free bench config. Example config rate-limits and logging will distort RPS (many `429`s or extra I/O).
+Use the **plugin-free** bench config and a **keep-alive** echo. Example config rate-limits and logging distort RPS (many `429`s or extra I/O). Do **not** use Python `BaseHTTPRequestHandler` for capacity runs — it speaks HTTP/1.0 without reuse and causes port exhaustion / gateway `502`s under load.
 
-1. Start a fast HTTP/1.1 keep-alive echo on `127.0.0.1:9000` (`GET /health` → 200).
-2. Start PulseGW:
+### Recipe
 
-```bash
-cargo build --release -p pulsegw
-./target/release/pulsegw \
-  --config configs/gateway.bench.yaml \
-  --config-watch-secs 0
-```
-
-3. Warm up and measure (prefer `c=50` on a single laptop):
+Three terminals (or background processes):
 
 ```bash
+# 1) Keep-alive echo on :9000
+make bench-echo
+# equivalent: cargo build --release -p pulsegw-echo && ./target/release/pulsegw-echo
+
+# 2) Gateway (plugins: [], config watch off)
+make bench-gateway
+# equivalent:
+# cargo build --release -p pulsegw
+# ./target/release/pulsegw --config configs/gateway.bench.yaml --config-watch-secs 0
+
+# 3) Warm-up + measure (prefer c=50 on a single laptop)
 oha -z 5s  -c 50 http://127.0.0.1:8080/echo/hello
 oha -z 30s -c 50 --latency-correction http://127.0.0.1:8080/echo/hello
-# overhead baseline
+
+# Overhead baseline (direct upstream)
 oha -z 10s -c 50 --latency-correction http://127.0.0.1:9000/echo/hello
+```
+
+**Must use:** `configs/gateway.bench.yaml` (empty `plugins`, no rate-limit).  
+**Laptop concurrency:** `c=50–100`. Higher `c` on one macOS machine often hits ephemeral-port / buffer limits (`os error 49` / `55`) and is not a product capacity claim.
+
+### Result template (paste into PR / release notes)
+
+```text
+PulseGW bench
+  commit:     <git rev-parse --short HEAD>
+  machine:    <OS / CPU / cores>
+  oha:        <oha --version>
+  config:     configs/gateway.bench.yaml
+  upstream:   pulsegw-echo keep-alive @ 127.0.0.1:9000
+  command:    oha -z 30s -c 50 --latency-correction http://127.0.0.1:8080/echo/hello
+
+  gateway:    RPS=…  p50=…  p99=…  status={200: …, other: …}
+  direct:     RPS=…  p50=…  p99=…  (same oha flags against :9000)
+  notes:      (os errors? 429/502? discard run if os 49/55)
 ```
 
 Report RPS, p50/p99, **status code distribution**, and OS errors. `Success rate: 100%` in oha only means the client got HTTP responses — check for `429` / `502`.
@@ -66,11 +90,6 @@ done
 GitHub Actions (`.github/workflows/ci.yml`):
 
 1. `cargo test --workspace`
-2. Release build + short `oha` smoke (`Success rate: 100%`)
-
-```bash
-cargo test --workspace
-cargo build --release -p pulsegw
-```
+2. Release build of `pulsegw` + `pulsegw-echo` + short `oha` smoke (`Success rate: 100%`)
 
 CI smoke is **not** a capacity claim.

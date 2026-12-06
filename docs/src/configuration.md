@@ -1,6 +1,6 @@
 # Configuration reference
 
-Gateway config is YAML (or JSON). Load with `--config path`. Canonical example: [`configs/gateway.example.yaml`](https://github.com/keremzytn/PulseGW/blob/main/configs/gateway.example.yaml). Compose default: PulseGW-Docker `conf/gateway.yaml`.
+Gateway config is YAML (or JSON). Load with `--config path`. Canonical example: [`configs/gateway.example.yaml`](https://github.com/PulseGW/PulseGW/blob/main/configs/gateway.example.yaml). Compose default: PulseGW-Docker `conf/gateway.yaml`.
 
 Top-level:
 

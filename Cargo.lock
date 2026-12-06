@@ -2422,6 +2422,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulsegw-echo"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "clap",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "pulsegw-metrics"
 version = "0.1.0"
 dependencies = [

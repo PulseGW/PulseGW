@@ -288,7 +288,7 @@ impl ProxyServer {
                 Ok(p) => p,
                 Err(_) => {
                     record_upstream_error(&upstream.id);
-                    return error_response(StatusCode::BAD_GATEWAY, "no healthy upstream peers");
+                    return error_response(StatusCode::BAD_GATEWAY, upstream.unavailability_reason());
                 }
             };
             peer.acquire();
@@ -332,13 +332,12 @@ impl ProxyServer {
                     return resp;
                 }
                 Err(e) => {
-                    peer.mark_failure(
-                        upstream
-                            .health_check
-                            .as_ref()
-                            .map(|h| h.unhealthy_threshold)
-                            .unwrap_or(3),
-                    );
+                    // Passive health flips only when active health_check is configured;
+                    // otherwise transient connect failures (e.g. ephemeral-port exhaustion)
+                    // would black-hole a single peer after 3 errors. Circuit breaker is separate.
+                    if let Some(hc) = upstream.health_check.as_ref() {
+                        peer.mark_failure(hc.unhealthy_threshold);
+                    }
                     if peer.circuit_on_failure(upstream.circuit_breaker.as_ref()) {
                         record_circuit_open(&upstream.id);
                     }
@@ -426,9 +425,10 @@ impl ProxyServer {
             let peer = match upstream.pick_peer_with_hint(&hint) {
                 Ok(p) => p,
                 Err(e) => {
-                    warn!(error = %e, "no healthy peers");
+                    let reason = upstream.unavailability_reason();
+                    warn!(error = %e, reason, "no eligible peers");
                     record_upstream_error(&upstream.id);
-                    return error_response(StatusCode::BAD_GATEWAY, "no healthy upstream peers");
+                    return error_response(StatusCode::BAD_GATEWAY, reason);
                 }
             };
             peer.acquire();
@@ -457,21 +457,23 @@ impl ProxyServer {
             .await;
 
             let hc = upstream.health_check.as_ref();
-            let unhealthy = hc.map(|h| h.unhealthy_threshold).unwrap_or(3);
-            let healthy = hc.map(|h| h.healthy_threshold).unwrap_or(2);
 
             match result {
                 Ok(resp) => {
                     let status = resp.status();
                     let retryable = !is_grpc && retry_statuses.contains(&status.as_u16());
                     if status.is_server_error() {
-                        peer.mark_failure(unhealthy);
+                        if let Some(hc) = hc {
+                            peer.mark_failure(hc.unhealthy_threshold);
+                        }
                         if peer.circuit_on_failure(upstream.circuit_breaker.as_ref()) {
                             record_circuit_open(&upstream.id);
                         }
                         record_upstream_error(&upstream.id);
                     } else {
-                        peer.mark_success(unhealthy, healthy);
+                        if let Some(hc) = hc {
+                            peer.mark_success(hc.unhealthy_threshold, hc.healthy_threshold);
+                        }
                         peer.circuit_on_success(upstream.circuit_breaker.as_ref());
                     }
                     record_upstream_latency(&upstream.id, up_start.elapsed().as_secs_f64());
@@ -486,7 +488,9 @@ impl ProxyServer {
                     break;
                 }
                 Err(e) => {
-                    peer.mark_failure(unhealthy);
+                    if let Some(hc) = hc {
+                        peer.mark_failure(hc.unhealthy_threshold);
+                    }
                     if peer.circuit_on_failure(upstream.circuit_breaker.as_ref()) {
                         record_circuit_open(&upstream.id);
                     }
@@ -507,7 +511,18 @@ impl ProxyServer {
                 Some(ForwardError::Timeout) => {
                     error_response(StatusCode::GATEWAY_TIMEOUT, "upstream timeout")
                 }
-                _ => error_response(StatusCode::BAD_GATEWAY, "upstream error"),
+                Some(ForwardError::Hyper(ref err)) => {
+                    warn!(error = %err, "upstream connect/transport error");
+                    error_response(StatusCode::BAD_GATEWAY, "upstream connect error")
+                }
+                Some(ForwardError::InvalidHost(_)) | Some(ForwardError::InvalidUri(_)) => {
+                    error_response(StatusCode::BAD_GATEWAY, "upstream invalid target")
+                }
+                Some(ForwardError::Body(ref err)) => {
+                    warn!(error = %err, "upstream body error");
+                    error_response(StatusCode::BAD_GATEWAY, "upstream body error")
+                }
+                None => error_response(StatusCode::BAD_GATEWAY, "upstream error"),
             },
         };
 

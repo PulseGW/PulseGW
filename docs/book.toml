@@ -10,4 +10,4 @@ build-dir = "book"
 
 [output.html]
 default-theme = "light"
-git-repository-url = "https://github.com/keremzytn/PulseGW"
+git-repository-url = "https://github.com/PulseGW/PulseGW"

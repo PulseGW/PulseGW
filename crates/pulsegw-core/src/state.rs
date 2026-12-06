@@ -102,6 +102,26 @@ impl UpstreamRuntime {
         self.pick_peer_with_hint(&PeerPickHint::default())
     }
 
+    /// Why no peer can be selected: health-check vs circuit breaker vs empty.
+    /// Useful for distinguishing 502 causes under load.
+    pub fn unavailability_reason(&self) -> &'static str {
+        if self.peers.is_empty() {
+            return "no upstream peers configured";
+        }
+        let any_healthy = self.peers.iter().any(|p| p.is_healthy());
+        if !any_healthy {
+            return "no healthy upstream peers";
+        }
+        let any_circuit = self
+            .peers
+            .iter()
+            .any(|p| p.circuit_allows(self.circuit_breaker.as_ref()));
+        if !any_circuit {
+            return "all upstream circuits open";
+        }
+        "no eligible upstream peers"
+    }
+
     pub fn pick_peer_with_hint(&self, hint: &PeerPickHint) -> CoreResult<Arc<PeerState>> {
         let eligible: Vec<&Arc<PeerState>> = self
             .peers

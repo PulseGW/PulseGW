@@ -2,8 +2,8 @@
 
 Deploy with sibling charts:
 
-- [PulseGW-Helm](https://github.com/keremzytn/PulseGW-Helm) — gateway + Admin UI
-- [PulseGW-Ingress](https://github.com/keremzytn/PulseGW-Ingress) — Ingress / HTTPRoute → Admin API sync
+- [PulseGW-Helm](https://github.com/PulseGW/PulseGW-Helm) — gateway + Admin UI
+- [PulseGW-Ingress](https://github.com/PulseGW/PulseGW-Ingress) — Ingress / HTTPRoute → Admin API sync
 
 Also see [Deployment](./deployment.md) and [Operations](./operations.md).
 

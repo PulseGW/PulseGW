@@ -2,7 +2,7 @@
 
 ## Local Compose
 
-Repo: [PulseGW-Docker](https://github.com/keremzytn/PulseGW-Docker).
+Repo: [PulseGW-Docker](https://github.com/PulseGW/PulseGW-Docker).
 
 ```bash
 # From sibling workspace
@@ -30,7 +30,7 @@ Built on `v*` tags. PulseGW-Docker publish checks out private Admin via `GH_PAT`
 
 ## Helm
 
-Repo: [PulseGW-Helm](https://github.com/keremzytn/PulseGW-Helm).
+Repo: [PulseGW-Helm](https://github.com/PulseGW/PulseGW-Helm).
 
 ```bash
 helm install pulsegw ./charts/pulsegw -f values.yaml
@@ -47,7 +47,7 @@ See chart `NOTES.txt` after install for GitOps reload guidance.
 
 ## Ingress controller
 
-Repo: [PulseGW-Ingress](https://github.com/keremzytn/PulseGW-Ingress).
+Repo: [PulseGW-Ingress](https://github.com/PulseGW/PulseGW-Ingress).
 
 Translates Kubernetes Ingress / HTTPRoute into PulseGW Admin routes (hosts, HTTPS scheme, Service DNS nodes). Features: watch, leader election (Lease), IngressClass, status annotations.
 

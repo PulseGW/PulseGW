@@ -8,6 +8,7 @@ members = [
     "crates/pulsegw-proxy",
     "crates/pulsegw-admin",
     "bins/pulsegw",
+    "bins/pulsegw-echo",
 ]
 default-members = ["bins/pulsegw"]
 

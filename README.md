@@ -43,7 +43,7 @@ See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) for architecture and phases
 
 **Docs (mdBook):** `cd docs && mdbook serve` — source in [`docs/src`](docs/src) (configuration, auth, discovery, deployment, cookbook, troubleshooting).  
 **WASM plugins:** [`wasm/`](wasm/).  
-**Local stack:** sibling [PulseGW-Docker](https://github.com/keremzytn/PulseGW-Docker) → `make up-local && make smoke`.
+**Local stack:** sibling [PulseGW-Docker](https://github.com/PulseGW/PulseGW-Docker) → `make up-local && make smoke`.
 
 ## Admin API
 

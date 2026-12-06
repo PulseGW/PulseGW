@@ -62,25 +62,17 @@ async fn tunnel_one(
     let mut upstream_stream = match tokio::time::timeout(timeout, connect).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
-            peer.mark_failure(
-                upstream
-                    .health_check
-                    .as_ref()
-                    .map(|h| h.unhealthy_threshold)
-                    .unwrap_or(3),
-            );
+            if let Some(hc) = upstream.health_check.as_ref() {
+                peer.mark_failure(hc.unhealthy_threshold);
+            }
             peer.circuit_on_failure(upstream.circuit_breaker.as_ref());
             peer.release();
             return Err(e.into());
         }
         Err(_) => {
-            peer.mark_failure(
-                upstream
-                    .health_check
-                    .as_ref()
-                    .map(|h| h.unhealthy_threshold)
-                    .unwrap_or(3),
-            );
+            if let Some(hc) = upstream.health_check.as_ref() {
+                peer.mark_failure(hc.unhealthy_threshold);
+            }
             peer.circuit_on_failure(upstream.circuit_breaker.as_ref());
             peer.release();
             return Err(anyhow::anyhow!("tcp connect timeout to {}", peer.node.authority()));
@@ -92,31 +84,18 @@ async fn tunnel_one(
 
     match copy_bidirectional(&mut client, &mut upstream_stream).await {
         Ok((up, down)) => {
-            peer.mark_success(
-                upstream
-                    .health_check
-                    .as_ref()
-                    .map(|h| h.unhealthy_threshold)
-                    .unwrap_or(3),
-                upstream
-                    .health_check
-                    .as_ref()
-                    .map(|h| h.healthy_threshold)
-                    .unwrap_or(2),
-            );
+            if let Some(hc) = upstream.health_check.as_ref() {
+                peer.mark_success(hc.unhealthy_threshold, hc.healthy_threshold);
+            }
             peer.circuit_on_success(upstream.circuit_breaker.as_ref());
             peer.release();
             tracing::debug!(%remote, up, down, peer = %peer.node.authority(), "tcp tunnel closed");
             Ok(())
         }
         Err(e) => {
-            peer.mark_failure(
-                upstream
-                    .health_check
-                    .as_ref()
-                    .map(|h| h.unhealthy_threshold)
-                    .unwrap_or(3),
-            );
+            if let Some(hc) = upstream.health_check.as_ref() {
+                peer.mark_failure(hc.unhealthy_threshold);
+            }
             peer.circuit_on_failure(upstream.circuit_breaker.as_ref());
             peer.release();
             Err(e.into())
