@@ -7,13 +7,14 @@ OHA_DURATION ?= 30s
 # Local-only; override with a real secret if the admin API is exposed.
 export PULSEGW_ADMIN_TOKEN ?= pulsegw-bench-local-token
 
-.PHONY: bench-echo bench-gateway bench-direct help
+.PHONY: bench-echo bench-gateway bench-direct bench-plugins help
 
 help:
 	@echo "Targets:"
 	@echo "  make bench-echo      Build+run keep-alive echo on $(ECHO_LISTEN)"
 	@echo "  make bench-gateway   Release build of pulsegw with bench config"
 	@echo "  make bench-direct    oha against echo upstream (overhead baseline)"
+	@echo "  make bench-plugins   Plugin cost matrix (oha -z 15s -c 50)"
 
 bench-echo:
 	cargo build --release -p pulsegw-echo
@@ -28,3 +29,6 @@ bench-gateway:
 bench-direct:
 	oha -z $(OHA_DURATION) -c $(OHA_CONCURRENCY) --latency-correction \
 		http://$(ECHO_LISTEN)/echo/hello
+
+bench-plugins:
+	bash scripts/bench-plugin-matrix.sh

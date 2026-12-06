@@ -224,17 +224,17 @@ impl ProxyServer {
         forwarded_proto: &str,
     ) -> Response<BoxBody> {
         let start = std::time::Instant::now();
-        let method = req.method().clone();
-        let path = req.uri().path().to_string();
         let upgrade = is_upgrade_request(req.headers());
 
         let table = self.state.load_table();
-        let host_hdr = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let route = match table.match_route(&path, &method, host_hdr.as_deref()) {
+        // Match before consuming `req` so path/method/host stay borrowed (no per-request String).
+        let route = match table.match_route(
+            req.uri().path(),
+            req.method(),
+            req.headers()
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok()),
+        ) {
             RouteMatch::Found(r) => r,
             RouteMatch::MethodNotAllowed => {
                 return error_response(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");

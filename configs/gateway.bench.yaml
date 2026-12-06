@@ -1,11 +1,12 @@
-# Local throughput bench: no rate-limit / logging, single echo upstream.
+# Local throughput bench: no rate-limit / logging / circuit_breaker, single echo upstream.
+# Pair with: make bench-echo  (bins/pulsegw-echo keep-alive on :9000)
 listeners:
   - address: "0.0.0.0:8080"
     protocol: http
 
 admin:
   address: "127.0.0.1:9180"
-  token: "pulsegw-dev-token"
+  token: "env:PULSEGW_ADMIN_TOKEN"
 
 upstreams:
   - id: echo
@@ -15,12 +16,8 @@ upstreams:
       - host: 127.0.0.1
         port: 9000
         weight: 1
-    health_check:
-      path: /health
-      interval_ms: 2000
-      unhealthy_threshold: 3
-      healthy_threshold: 2
-      expected_status: 200
+    # No health_check / circuit_breaker: passive failure marking is off so
+    # ephemeral-port noise does not black-hole the single bench peer.
 
 routes:
   - id: echo-route

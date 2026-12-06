@@ -6,17 +6,34 @@ Bu doküman, localhost yük testlerinden çıkan bulgulara göre **ne zaman** pe
 
 ---
 
-## 1. Mevcut baseline (2026-03)
+## 1. Mevcut baseline (2026-03 / güncelleme 2026-12)
 
-Ortam: macOS laptop, release binary, keep-alive HTTP/1.1 echo upstream (`127.0.0.1:9000`), `gateway.bench.yaml` (plugin yok, config watch kapalı).
+Ortam: macOS laptop, release binary, `pulsegw-echo` keep-alive (`127.0.0.1:9000`), `gateway.bench.yaml` (plugin / HC / CB yok, config watch kapalı).
 
 | Senaryo | RPS | HTTP 200 | p50 | p99 |
 |---------|-----|----------|-----|-----|
-| Gateway `oha -z 30s -c 50` | ~54k | %100 | ~0.86 ms | ~2.2 ms |
+| Gateway `oha -z 30s -c 50` (eski) | ~54k | %100 | ~0.86 ms | ~2.2 ms |
+| Gateway `oha -z 5s -c 50` (2026-12) | ~49k | %100 | ~0.84 ms | ~3.2 ms |
+| Gateway `oha -z 10s -c 200` (2026-12, HC kapalı) | ~55k | %100 | ~3.2 ms | ~10 ms |
 | Direct echo `oha -z 10s -c 50` | ~146k | %100 | ~0.25 ms | ~2.1 ms |
-| Gateway warm-up `c=50` | ~59k | %100 | ~0.79 ms | ~2.0 ms |
 
-**Yorum:** Plugin’siz proxy, laptop’ta ~50–60k RPS ve p99 ~2 ms ile Faz 1–2 hedefiyle uyumlu (`p99 overhead` ≈ birkaç yüz µs–1 ms bandı). **Acil performans sprint’i gerekmiyor.**
+**Yorum:** Plugin’siz proxy, laptop’ta ~50–60k RPS ve `c=50` p99 ~2–3 ms ile Faz 1–2 hedefiyle uyumlu. `c=200` artık peer black-hole üretmiyor; kısa burst’te görülen 502’ler `upstream connect error` (OS ephemeral port). Kapasite iddiası için ayrı load host şart.
+
+### Plugin cost matrix (2026-12)
+
+Ortam: Apple M2, release, `pulsegw-echo`, `oha -z 15s -c 50 --latency-correction`, tek plugin açık. CPU karşılaştırması için `RUST_LOG=error` (logging satırı hariç: `info`). Reçete: `make bench-plugins` → [`scripts/bench-plugin-matrix.sh`](../scripts/bench-plugin-matrix.sh).
+
+| Senaryo | RPS | p50 | p99 | vs baseline_end |
+|---------|-----|-----|-----|-----------------|
+| baseline (ilk) | ~58.6k | 0.80 ms | 1.85 ms | −9% (ısınma) |
+| cors | ~59.1k | 0.78 ms | 2.08 ms | ≈ noise |
+| rate-limit (1e6 rps eşik) | ~64.4k | 0.74 ms | 1.53 ms | ≈ baseline |
+| api-key-auth | ~64.7k | 0.74 ms | 1.56 ms | ≈ baseline |
+| jwt-auth HS256 | ~61.9k | 0.77 ms | 1.59 ms | ≈ −4% |
+| **logging** (`RUST_LOG=info`) | **~41.6k** | **1.16 ms** | **2.17 ms** | **≈ −36% RPS** |
+| baseline_end (kontrol) | ~64.7k | 0.74 ms | 1.51 ms | referans |
+
+**Yorum:** CORS / yüksek eşikli rate-limit / api-key / HS256 JWT bu laptop’ta ölçüm gürültüsü içinde (~±10% sıra/ısınma). Asıl maliyet **logging plugin + info log I/O**. Prod’da request log’u sampling veya `debug` seviyesine çekmek throughput’u korur. WASM/Lua bu koşuda ölçülmedi.
 
 ### Yanlış ölçüm tuzakları (öğrenilenler)
 
@@ -25,7 +42,8 @@ Ortam: macOS laptop, release binary, keep-alive HTTP/1.1 echo upstream (`127.0.0
 | Örnek config’te rate-limit açık | Binlerce **429**, oha “success %100” | `gateway.bench.yaml` veya rate-limit `enabled: false` |
 | Python `BaseHTTP` (HTTP/1.0) echo | Port tükenmesi, **502**, `os error 49` | Keep-alive’li hızlı echo (hyper / benzeri) |
 | Aynı makinede `c=200+` | **502**, `No buffer space` (os 55), process düşmesi | `c=50–100` veya ayrı load generator host |
-| Logging + auth + rate-limit hep açık | “Gateway yavaş” sanısı | Önce çıplak proxy, sonra plugin matrisini ayrı ölç |
+| Logging + auth + rate-limit hep açık | “Gateway yavaş” sanısı | Önce çıplak proxy, sonra `make bench-plugins` |
+| Matrix’i `RUST_LOG=info` ile koşmak | Sıra etkisi, ters sonuçlar | CPU için `error`; logging satırını ayrı `info` |
 
 ---
 
@@ -58,37 +76,34 @@ Ortam: macOS laptop, release binary, keep-alive HTTP/1.1 echo upstream (`127.0.0
 
 - [x] Plugin’siz bench config: `configs/gateway.bench.yaml`
 - [x] Keep-alive echo ile localhost baseline kaydı (bu doküman §1)
-- [ ] `BENCHMARKS.md` içinde bench config + “rate-limit kapalı / keep-alive echo” notunu resmi reçete yapmak
-- [ ] Opsiyonel: repo içi küçük `bins/pulsegw-echo` veya `make bench-echo` (geçici `/tmp` binary yerine)
-- [ ] Bench sonuçlarını release / PR’a yapıştırılabilir kısa şablon (RPS, p50/p99, status dağılımı, commit SHA, makine)
+- [x] `BENCHMARKS.md` içinde bench config + “rate-limit kapalı / keep-alive echo” resmi reçete
+- [x] Repo içi `bins/pulsegw-echo` + `make bench-echo` / `make bench-gateway`
+- [x] Bench sonuç şablonu (`BENCHMARKS.md` → Result template)
+- [x] CI `bench-smoke` Python echo → `pulsegw-echo` (keep-alive)
 
 ### P1 — Yüksek concurrency kararlılığı
 
 Gözlem: `oha -z 30s -c 200` gateway üzerinden çok sayıda **502** üretti; direct echo aynı concurrency’de daha dayanıklıydı. Sonrasında macOS `os error 55` ile stack düştü.
 
-- [ ] 502’leri ayır: upstream connect fail vs timeout vs circuit open vs proxy bug
-- [ ] Client keep-alive / upstream pool (`pool_max_idle_per_host` vb.) davranışını yük altında doğrula
-- [ ] Circuit breaker’ın bench’te yanlış “open” kalıp kalmadığını kontrol et (veya bench config’te CB’yi bilinçli kapat)
+- [x] 502 gövde/log ayrımı: `upstream connect error` / `upstream timeout` (504) / `all upstream circuits open` / `no healthy upstream peers` / `upstream invalid target`
+- [x] Kök neden (macOS `c=200`): önce `upstream connect error` (ephemeral port / `os error 49`), ardından eski davranışta 3 passive failure → peer unhealthy → kaskad `no healthy upstream peers`
+- [x] Düzeltme: request/TCP path’te `mark_failure` yalnızca `health_check` tanımlıysa; bench config’te HC/CB yok
+- [ ] Client keep-alive / upstream pool (`pool_max_idle_per_host=64`) davranışını ayrı generator host’ta doğrula
+- [x] Bench config’te circuit breaker yok (`gateway.bench.yaml`)
 - [ ] Linux VM / ayrı generator host ile aynı senaryoyu tekrarla (macOS ephemeral port / buffer limitini ele)
 - [ ] Kabul: hedef concurrency’de **%99.9+ HTTP 200** (veya bilinen limit + backpressure 503), connection reset ≈ 0
 
+**Not:** Aynı makinede `c=200` hâlâ OS port limitine çarpabilir; bu durumda 502 gövdesi artık `upstream connect error` olmalı (peer black-hole değil). Kapasite iddiası için ayrı load host şart.
+
 ### P1 — Plugin maliyet matrisi
 
-Her satır için aynı `oha` reçetesi (`-z 30s -c 50`), yalnız ilgili plugin açık:
+Ölçüm: `make bench-plugins` (`scripts/bench-plugin-matrix.sh`). Sonuçlar §1 “Plugin cost matrix”.
 
-| Senaryo | Beklenen | Not |
-|---------|----------|-----|
-| plugins: [] | baseline | `gateway.bench.yaml` |
-| logging | RPS ↓, p99 ↑ | I/O / format maliyeti |
-| cors | küçük overhead | |
-| rate-limit (yüksek eşik) | RPS ≈ baseline | Limit tavanı değil, plugin maliyeti |
-| rate-limit (düşük eşik) | çoğunluk 429 | Davranış doğrulama, throughput değil |
-| api-key-auth | orta | |
-| jwt-auth (HS256 / RS256) | daha yüksek | |
-| WASM / Lua (varsa) | ayrı satır | |
-
-- [ ] Tabloyu doldur ve `docs/PERFORMANCE.md` §1 altına “plugin matrix” ekle
-- [ ] Hot path’te gereksiz clone/alloc gösteren yerleri matrix sonrası düzelt
+- [x] Tablo dolduruldu (baseline, cors, rate-limit yüksek, api-key, jwt HS256, logging)
+- [x] Hot path: route match öncesi `path`/`method`/`host` `String` alloc kaldırıldı (`server.rs`)
+- [ ] rate-limit düşük eşik (429 davranışı) — throughput değil, smoke
+- [ ] jwt RS256 / JWKS ve WASM/Lua satırları
+- [ ] Logging için opsiyonel sampling / varsayılan seviye ürün kararı
 
 ### P2 — Pool, backpressure, observability
 
@@ -114,21 +129,19 @@ Her satır için aynı `oha` reçetesi (`-z 30s -c 50`), yalnız ilgili plugin a
 ## 5. Tekrarlanabilir reçete (adil throughput)
 
 ```bash
-# 1) Keep-alive echo (örnek: hyper tabanlı küçük binary) → 127.0.0.1:9000
-#    GET /health → 200, diğer path’ler → 200 kısa body
+# 1) Keep-alive echo → 127.0.0.1:9000
+make bench-echo
 
-# 2) Gateway
-cargo build --release -p pulsegw
-./target/release/pulsegw \
-  --config configs/gateway.bench.yaml \
-  --config-watch-secs 0
+# 2) Gateway (ayrı terminal)
+make bench-gateway
 
 # 3) Warm-up + ölçüm
 oha -z 5s  -c 50 http://127.0.0.1:8080/echo/hello
 oha -z 30s -c 50 --latency-correction http://127.0.0.1:8080/echo/hello
 
 # 4) Upstream baseline (overhead için)
-oha -z 10s -c 50 --latency-correction http://127.0.0.1:9000/echo/hello
+make bench-direct
+# veya: oha -z 10s -c 50 --latency-correction http://127.0.0.1:9000/echo/hello
 ```
 
 **Raporla:** commit SHA, OS/CPU, oha sürümü, RPS, p50/p99, status code dağılımı, hata satırları (`os error 49/55` varsa geçersiz say).

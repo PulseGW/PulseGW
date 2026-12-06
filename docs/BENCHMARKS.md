@@ -54,7 +54,14 @@ PulseGW bench
 
 Report RPS, p50/p99, **status code distribution**, and OS errors. `Success rate: 100%` in oha only means the client got HTTP responses — check for `429` / `502`.
 
-Performance backlog and recorded baseline: [`PERFORMANCE.md`](./PERFORMANCE.md).
+Plugin cost matrix (one plugin at a time):
+
+```bash
+make bench-plugins
+# or: bash scripts/bench-plugin-matrix.sh
+```
+
+Performance backlog, baseline, and filled plugin matrix: [`PERFORMANCE.md`](./PERFORMANCE.md).
 
 ## Baseline scenario (example config)
 
