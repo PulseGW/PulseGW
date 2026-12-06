@@ -4,13 +4,15 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context};
 use bytes::Bytes;
-use http::{header, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Uri};
+use http::{
+    header, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Uri, Version,
+};
 use http_body_util::BodyExt;
 use hyper_rustls::{ConfigBuilderExt, HttpsConnector};
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
-use pulsegw_core::{PeerState, TimeoutConfig, UpstreamRuntime};
+use pulsegw_core::{PeerState, Scheme, TimeoutConfig, UpstreamRuntime};
 use pulsegw_plugins::{full_body, BoxBody, BoxError};
 use tracing::{debug, warn};
 
@@ -253,10 +255,17 @@ pub async fn forward_request_with(
         .map_err(|e: http::uri::InvalidUri| ForwardError::InvalidUri(e.to_string()))?;
     *req.uri_mut() = uri;
 
+    // Client may speak HTTP/2 to the TLS listener (ALPN). Cleartext `http://`
+    // upstreams are HTTP/1.1 only unless this is intentional h2c (gRPC preserve).
+    if upstream.scheme == Scheme::Http && !preserve_grpc {
+        *req.version_mut() = Version::HTTP_11;
+    }
+
     debug!(
         upstream = %upstream.id,
         peer = %authority,
         method = %req.method(),
+        version = ?req.version(),
         connect_ms = timeout_cfg.connect_ms,
         request_ms = timeout_cfg.request_ms,
         "forwarding request"

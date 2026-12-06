@@ -625,6 +625,112 @@ routes:
 }
 
 #[tokio::test]
+async fn tls_http2_client_to_http1_upstream() {
+    use std::sync::Arc;
+
+    use rustls::pki_types::{CertificateDer, ServerName};
+    use tokio_rustls::TlsConnector;
+
+    init_crypto();
+    let up = spawn_echo_upstream().await;
+    let (proxy_listener, proxy_addr) = bind_ephemeral().await;
+    drop(proxy_listener);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cert_path = dir.path().join("server.crt");
+    let key_path = dir.path().join("server.key");
+
+    let mut params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+    params
+        .subject_alt_names
+        .push(rcgen::SanType::IpAddress(std::net::IpAddr::V4(
+            std::net::Ipv4Addr::LOCALHOST,
+        )));
+    let key_pair = rcgen::KeyPair::generate().unwrap();
+    let cert = params.self_signed(&key_pair).unwrap();
+    std::fs::write(&cert_path, cert.pem()).unwrap();
+    std::fs::write(&key_path, key_pair.serialize_pem()).unwrap();
+
+    let yaml = format!(
+        r#"
+listeners:
+  - address: "{proxy_addr}"
+    tls:
+      cert_file: "{cert}"
+      key_file: "{key}"
+admin:
+  address: "127.0.0.1:0"
+  token: "t"
+upstreams:
+  - id: echo
+    nodes:
+      - host: 127.0.0.1
+        port: {up_port}
+routes:
+  - id: echo-route
+    uri: /echo/*
+    methods: [GET]
+    upstream_id: echo
+"#,
+        proxy_addr = proxy_addr,
+        cert = cert_path.display(),
+        key = key_path.display(),
+        up_port = up.port()
+    );
+    let cfg = load_from_yaml(&yaml).unwrap();
+    let table = RoutingTable::build(&cfg).unwrap();
+    let state = AppState::from_gateway(table, &cfg, None);
+    let listeners = cfg.listeners.clone();
+
+    tokio::spawn(async move {
+        ProxyServer::new(state)
+            .serve_listeners(listeners)
+            .await
+            .unwrap();
+    });
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let mut root = rustls::RootCertStore::empty();
+    root.add(CertificateDer::from(cert.der().to_vec())).unwrap();
+    let mut client_cfg = rustls::ClientConfig::builder()
+        .with_root_certificates(root)
+        .with_no_client_auth();
+    client_cfg.alpn_protocols = vec![b"h2".to_vec()];
+    let connector = TlsConnector::from(Arc::new(client_cfg));
+
+    let tcp = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+    let server_name = ServerName::try_from("localhost").unwrap();
+    let tls = connector.connect(server_name, tcp).await.unwrap();
+    let io = TokioIo::new(tls);
+
+    let (mut sender, conn) =
+        hyper::client::conn::http2::handshake(hyper_util::rt::TokioExecutor::new(), io)
+            .await
+            .unwrap();
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let req = Request::builder()
+        .uri(format!("https://localhost/echo/h2"))
+        .header("host", "localhost")
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let resp = sender.send_request(req).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "h2 client → cleartext h1 upstream should work"
+    );
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        String::from_utf8_lossy(&body).contains("path=/echo/h2"),
+        "unexpected body"
+    );
+}
+
+#[tokio::test]
 async fn tcp_stream_proxy_tunnels_bytes() {
     init_crypto();
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

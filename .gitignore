@@ -7,3 +7,8 @@
 /configs/gateway.local.yaml
 .env
 /docs/book
+
+# Local TLS bench material (scripts/bench-tls.sh)
+certs/bench/*.crt
+certs/bench/*.key
+certs/bench/*.pem

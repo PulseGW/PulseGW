@@ -46,6 +46,19 @@ Ortam: Apple M2, release, `pulsegw-echo`, `oha -z 15s -c 50 --latency-correction
 
 **Yorum:** Metrics scrape çalışıyor; error/circuit sayaçları flat. RSS ilk saniyelerde allocator ısınmasıyla yükselip plateau oluyor — sızıntı belirtisi yok. Tam kapasite kanıtı için `SOAK_Z=10m` (veya 15m) aynı script.
 
+
+### TLS / HTTP/2 bench (2026-12)
+
+`make bench-tls` → `configs/gateway.bench.tls.yaml` (`:8443` TLS → cleartext echo). Self-signed certs in `certs/bench/` (gitignored).
+
+| Senaryo | RPS | p50 | p99 | HTTP 200 |
+|---------|-----|-----|-----|----------|
+| HTTPS/1.1 (TLS terminate) | ~60.0k | 0.79 ms | 1.73 ms | %100 |
+| HTTPS/2 (`oha --http2`) | ~57.2k | 0.83 ms | 1.69 ms | %100 |
+| Cleartext reference | ~57–65k | ~0.7–0.8 ms | ~1.5–2 ms | %100 |
+
+**Yorum:** Bu laptop’ta TLS terminasyon maliyeti ölçüm gürültüsü içinde. Fix: client H2 (ALPN) → cleartext `http://` upstream artık zorunlu HTTP/1.1 (`UserUnsupportedVersion` 502 giderildi); gRPC/`preserve_grpc` h2c istisnası.
+
 ### Yanlış ölçüm tuzakları (öğrenilenler)
 
 | Hata | Belirti | Doğru yaklaşım |
@@ -130,8 +143,8 @@ Gözlem: `oha -z 30s -c 200` gateway üzerinden çok sayıda **502** üretti; di
 
 ### P3 — Protokol / TLS / çok instance
 
-- [ ] TLS listener bench (terminasyon maliyeti)
-- [ ] HTTP/2 / gRPC senaryosu
+- [x] TLS listener bench: `make bench-tls` / `configs/gateway.bench.tls.yaml` (§1 tablo)
+- [x] HTTP/2 client → cleartext upstream: version downgrade fix + bench satırı; tam gRPC upstream bench ayrı (h2 end-to-end)
 - [ ] 2+ gateway replica + LB (yatay ölçek doğrulama)
 - [ ] CPU flamegraph; gereksiz work’ü kaldır
 

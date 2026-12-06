@@ -23,6 +23,10 @@ docker compose -f docker-compose.local.yml logs pulsegw --tail 50
    `curl -H "Authorization: Bearer …" http://127.0.0.1:9180/admin/upstreams/httpbin/peers`
 4. Watch logs for `health check error` / `NoHealthyPeers`
 
+## HTTPS **502** `upstream connect error` with HTTP/2 clients
+
+If logs show `UserUnsupportedVersion` / “Connection is HTTP/1, but request requires HTTP/2”, the client negotiated HTTP/2 to PulseGW while the upstream is cleartext HTTP/1.1. Current builds force HTTP/1.1 on `scheme: http` upstreams (except gRPC h2c). Upgrade, or speak HTTP/1.1 to the gateway.
+
 ## Proxy **502** vs **503**
 
 | Status | Meaning | Client hint |

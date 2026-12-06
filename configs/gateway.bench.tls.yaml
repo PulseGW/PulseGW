@@ -1,0 +1,32 @@
+# TLS termination bench: HTTPS listener :8443 → cleartext echo :9000.
+# Pair with: make bench-tls  (generates certs/bench/*.pem)
+listeners:
+  - address: "0.0.0.0:8443"
+    protocol: http
+    tls:
+      cert_file: "certs/bench/server.crt"
+      key_file: "certs/bench/server.key"
+
+admin:
+  address: "127.0.0.1:9180"
+  token: "env:PULSEGW_ADMIN_TOKEN"
+
+upstreams:
+  - id: echo
+    scheme: http
+    lb: round_robin
+    nodes:
+      - host: 127.0.0.1
+        port: 9000
+        weight: 1
+
+routes:
+  - id: echo-route
+    uri: /echo/*
+    methods: [GET, POST, PUT, DELETE]
+    upstream_id: echo
+    priority: 10
+    timeout:
+      connect_ms: 3000
+      request_ms: 15000
+    plugins: []

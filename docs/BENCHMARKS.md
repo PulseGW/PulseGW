@@ -75,6 +75,16 @@ wrk -t4 -c200 -d30s --latency http://127.0.0.1:8080/echo/
 
 On one laptop, `c=200` may hit ephemeral-port / buffer limits (`os error 49` / `55`) and produce `502`s — treat as harness noise unless reproduced on a dedicated load host.
 
+## TLS / HTTP/2
+
+```bash
+make bench-tls
+# generates certs/bench/*.pem, oha --insecure https://127.0.0.1:8443/echo/hello
+# then oha --insecure --http2 (same URL)
+```
+
+Config: [`configs/gateway.bench.tls.yaml`](../configs/gateway.bench.tls.yaml). Cleartext upstream remains HTTP/1.1; the proxy downgrades client HTTP/2 when forwarding to `scheme: http`.
+
 ## Sustained soak + metrics
 
 ```bash
