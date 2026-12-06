@@ -44,3 +44,4 @@
 - [Kubernetes](./kubernetes.md)
 - [Troubleshooting](./troubleshooting.md)
 - [Benchmarks](./benchmarks.md)
+- [Performance backlog](./performance.md)
