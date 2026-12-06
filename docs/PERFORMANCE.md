@@ -66,12 +66,20 @@ Ortam: Apple M2, release, `pulsegw-echo`, `oha -z 15s -c 50 --latency-correction
 
 | Senaryo | RPS | p50 | p99 | HTTP 200 |
 |---------|-----|-----|-----|----------|
-| Direct echo | ~136.8k | 0.24 ms | 2.66 ms | %100 |
+| Direct echo (host) | ~136.8k | 0.24 ms | 2.66 ms | %100 |
 | PulseGW host `:8080` | ~53.9k | 0.84 ms | 2.22 ms | %100 |
 | APISIX Docker → host echo | ~16.5k | 2.64 ms | 9.08 ms | %100 |
 | APISIX Docker → nginx (same docker net) | ~22.9k | 1.42 ms | 11.3 ms | %100 |
 
-**Yorum:** Local karşılaştırmada PulseGW önde; APISIX sayıları Docker Desktop + ağ hop maliyeti taşıyor (same-net nginx ~23k hâlâ host PulseGW’nin altında). Yayın iddiası için Linux’ta aynı topoloji (ikisi de host veya ikisi de aynı docker network).
+**Fair Docker (ikisi de container, aynı network + nginx echo):** `make bench-vs-apisix-docker`
+
+| Senaryo | RPS | p50 | p99 | HTTP 200 |
+|---------|-----|-----|-----|----------|
+| Direct nginx (Docker publish `:9000`) | ~37.4k | 1.24 ms | 2.80 ms | %100 |
+| PulseGW Docker `:8080` | ~26.8k | 1.63 ms | 5.84 ms | %100 |
+| APISIX Docker `:9080` | ~21.3k | 1.69 ms | 11.9 ms | %100 |
+
+**Yorum:** Host-vs-Docker uçurumu abartılıydı. Aynı Docker network’te PulseGW hâlâ önde (~%25 RPS), fark çok daha küçük; p99 da PulseGW’de daha iyi. macOS Docker Desktop port-publish tavanı herkese uygulanıyor — Linux bare-metal iddiası değil.
 
 
 ### Horizontal scale smoke (2026-12)

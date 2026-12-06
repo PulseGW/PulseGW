@@ -93,7 +93,14 @@ make bench-vs-apisix
 
 Requires Docker. Starts host `pulsegw-echo` + host PulseGW (`:8080`) + APISIX standalone YAML in Docker (`:9080` → `host.docker.internal:9000`). Same `oha -z 15s -c 50` against direct / PulseGW / APISIX. Artifacts: `/tmp/pulsegw-vs-apisix/`.
 
-**Caveat:** APISIX pays Docker Desktop + `host.docker.internal` hop; PulseGW is a host release binary. Useful for local smoke, not a published claim. Fair topology = same OS/runtime (e.g. Linux bare-metal or both in Docker on the same network).
+**Caveat:** APISIX pays Docker Desktop + `host.docker.internal` hop; PulseGW is a host release binary. Useful for local smoke, not a published claim.
+
+Fairer (both gateways in Docker, same network + nginx echo; needs `pulsegw:dev`):
+
+```bash
+make bench-vs-apisix-docker
+# artifacts: /tmp/pulsegw-vs-apisix-docker/
+```
 
 ## TLS / HTTP/2
 
