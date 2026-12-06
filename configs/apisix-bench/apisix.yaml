@@ -1,0 +1,11 @@
+# Standalone routes. Upstream = host echo on :9000 (Docker Desktop: host.docker.internal).
+routes:
+  - id: echo
+    uri: /echo/*
+    upstream:
+      type: roundrobin
+      scheme: http
+      pass_host: pass
+      nodes:
+        "host.docker.internal:9000": 1
+#END

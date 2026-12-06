@@ -1,0 +1,17 @@
+# Minimal APISIX data-plane for local vs PulseGW bench (standalone YAML).
+apisix:
+  node_listen: 9080
+  enable_admin: false
+  enable_control: false
+
+nginx_config:
+  error_log: "/dev/stderr"
+  error_log_level: warn
+  http:
+    enable_access_log: false
+    access_log: "/dev/null"
+
+deployment:
+  role: data_plane
+  role_data_plane:
+    config_provider: yaml

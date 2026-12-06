@@ -84,6 +84,17 @@ make bench-replicas
 
 Configs: `configs/gateway.bench.r1.yaml`, `configs/gateway.bench.r2.yaml`. On one laptop, LB RPS will not be ~2× a single replica (shared CPU/upstream); use separate hosts for additive capacity claims.
 
+## PulseGW vs Apache APISIX (local)
+
+```bash
+make bench-vs-apisix
+# or: bash scripts/bench-vs-apisix.sh
+```
+
+Requires Docker. Starts host `pulsegw-echo` + host PulseGW (`:8080`) + APISIX standalone YAML in Docker (`:9080` → `host.docker.internal:9000`). Same `oha -z 15s -c 50` against direct / PulseGW / APISIX. Artifacts: `/tmp/pulsegw-vs-apisix/`.
+
+**Caveat:** APISIX pays Docker Desktop + `host.docker.internal` hop; PulseGW is a host release binary. Useful for local smoke, not a published claim. Fair topology = same OS/runtime (e.g. Linux bare-metal or both in Docker on the same network).
+
 ## TLS / HTTP/2
 
 ```bash

@@ -60,6 +60,20 @@ Ortam: Apple M2, release, `pulsegw-echo`, `oha -z 15s -c 50 --latency-correction
 **Yorum:** Bu laptop’ta TLS terminasyon maliyeti ölçüm gürültüsü içinde. Fix: client H2 (ALPN) → cleartext `http://` upstream artık zorunlu HTTP/1.1 (`UserUnsupportedVersion` 502 giderildi); gRPC/`preserve_grpc` h2c istisnası.
 
 
+### vs Apache APISIX local smoke (2026-12)
+
+`make bench-vs-apisix` — host PulseGW + Docker APISIX 3.11 (`apache/apisix:3.11.0-debian` standalone YAML) → same `pulsegw-echo`. Apple M2, `oha -z 15s -c 50 --latency-correction`, `RUST_LOG=error`.
+
+| Senaryo | RPS | p50 | p99 | HTTP 200 |
+|---------|-----|-----|-----|----------|
+| Direct echo | ~136.8k | 0.24 ms | 2.66 ms | %100 |
+| PulseGW host `:8080` | ~53.9k | 0.84 ms | 2.22 ms | %100 |
+| APISIX Docker → host echo | ~16.5k | 2.64 ms | 9.08 ms | %100 |
+| APISIX Docker → nginx (same docker net) | ~22.9k | 1.42 ms | 11.3 ms | %100 |
+
+**Yorum:** Local karşılaştırmada PulseGW önde; APISIX sayıları Docker Desktop + ağ hop maliyeti taşıyor (same-net nginx ~23k hâlâ host PulseGW’nin altında). Yayın iddiası için Linux’ta aynı topoloji (ikisi de host veya ikisi de aynı docker network).
+
+
 ### Horizontal scale smoke (2026-12)
 
 `make bench-replicas` — 2× PulseGW (`:8081`/`:8082`) + `pulsegw-echo lb` on `:8080`, shared echo upstream, one laptop.

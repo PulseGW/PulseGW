@@ -9,7 +9,7 @@ SAMPLE_SECS ?= 15
 # Local-only; override with a real secret if the admin API is exposed.
 export PULSEGW_ADMIN_TOKEN ?= pulsegw-bench-local-token
 
-.PHONY: bench-echo bench-gateway bench-direct bench-plugins bench-soak bench-tls bench-replicas help
+.PHONY: bench-echo bench-gateway bench-direct bench-plugins bench-soak bench-tls bench-replicas bench-vs-apisix help
 
 help:
 	@echo "Targets:"
@@ -20,6 +20,7 @@ help:
 	@echo "  make bench-soak      Sustained soak + metrics/RSS/FD (SOAK_Z=$(SOAK_Z))"
 	@echo "  make bench-tls       TLS terminate + HTTP/2 oha (configs/gateway.bench.tls.yaml)"
 	@echo "  make bench-replicas  2× gateway + pulsegw-echo lb smoke"
+	@echo "  make bench-vs-apisix PulseGW (host) vs APISIX (Docker) same echo"
 
 bench-echo:
 	cargo build --release -p pulsegw-echo
@@ -47,3 +48,6 @@ bench-tls:
 
 bench-replicas:
 	bash scripts/bench-replicas.sh
+
+bench-vs-apisix:
+	bash scripts/bench-vs-apisix.sh
