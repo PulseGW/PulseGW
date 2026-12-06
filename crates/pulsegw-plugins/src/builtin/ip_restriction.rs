@@ -18,11 +18,17 @@ struct IpRestrictionConfig {
     whitelist: Vec<String>,
     #[serde(default)]
     blacklist: Vec<String>,
+    /// When true, fall back to the *rightmost* `X-Forwarded-For` hop if the
+    /// TCP peer IP is unavailable. Default false — client-controlled XFF is
+    /// not trusted.
+    #[serde(default)]
+    trust_xff: bool,
 }
 
 pub struct IpRestrictionPlugin {
     whitelist: HashSet<IpAddr>,
     blacklist: HashSet<IpAddr>,
+    trust_xff: bool,
 }
 
 fn parse_ips(list: &[String], plugin: &str) -> PluginResult<HashSet<IpAddr>> {
@@ -36,15 +42,20 @@ fn parse_ips(list: &[String], plugin: &str) -> PluginResult<HashSet<IpAddr>> {
     Ok(out)
 }
 
-fn client_ip(ctx: &ProxyContext, req: &Request<BoxBody>) -> Option<IpAddr> {
+fn client_ip(ctx: &ProxyContext, req: &Request<BoxBody>, trust_xff: bool) -> Option<IpAddr> {
     if let Some(ip) = ctx.get_ext("client_ip") {
         return ip.parse().ok();
     }
+    if !trust_xff {
+        return None;
+    }
+    // Rightmost hop is the one added by the nearest proxy when headers are
+    // appended left-to-right by successive proxies.
     req.headers()
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .and_then(|s| s.trim().parse().ok())
+        .and_then(|s| s.split(',').map(str::trim).filter(|p| !p.is_empty()).next_back())
+        .and_then(|s| s.parse().ok())
 }
 
 #[async_trait]
@@ -58,7 +69,7 @@ impl Plugin for IpRestrictionPlugin {
         ctx: &mut ProxyContext,
         req: &mut Request<BoxBody>,
     ) -> PluginResult<PluginAction> {
-        let Some(ip) = client_ip(ctx, req) else {
+        let Some(ip) = client_ip(ctx, req, self.trust_xff) else {
             return Ok(PluginAction::ShortCircuit(json_response(
                 StatusCode::FORBIDDEN,
                 r#"{"error":"client ip unavailable"}"#,
@@ -105,6 +116,7 @@ impl PluginFactory for IpRestrictionFactory {
         Ok(Arc::new(IpRestrictionPlugin {
             whitelist: parse_ips(&cfg.whitelist, "ip-restriction")?,
             blacklist: parse_ips(&cfg.blacklist, "ip-restriction")?,
+            trust_xff: cfg.trust_xff,
         }))
     }
 }

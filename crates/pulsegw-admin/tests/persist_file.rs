@@ -39,6 +39,7 @@ async fn spawn_with_paths(persist_path: &str, scim_path: &str) -> SocketAddr {
                 path: Some(persist_path.into()),
                 postgres_url: None,
             }),
+            cors_origins: vec![],
         },
         tenants: vec![],
         routes: vec![],

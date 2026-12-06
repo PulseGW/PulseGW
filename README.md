@@ -10,15 +10,18 @@ High-performance, low-latency, dynamically configurable **API Gateway & Reverse 
 # Build
 cargo build --release
 
+# Required admin token (no insecure default)
+export PULSEGW_ADMIN_TOKEN="$(openssl rand -hex 32)"
+
 # Run with example config (expects an upstream on 127.0.0.1:9000)
 cargo run -- --config configs/gateway.example.yaml
 ```
 
 - **Data plane (proxy):** `0.0.0.0:8080`
-- **Control plane (admin):** `127.0.0.1:9180` (Bearer `pulsegw-dev-token`)
+- **Control plane (admin):** `127.0.0.1:9180` (Bearer `$PULSEGW_ADMIN_TOKEN`)
 
 ```bash
-curl -H "Authorization: Bearer pulsegw-dev-token" http://127.0.0.1:9180/admin/health
+curl -H "Authorization: Bearer $PULSEGW_ADMIN_TOKEN" http://127.0.0.1:9180/admin/health
 curl http://127.0.0.1:8080/echo/hello
 ```
 
@@ -61,7 +64,7 @@ Process roles: `--role all` (default), `--role data` (proxy + observability), `-
 
 ## Benchmarks
 
-See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and the performance backlog in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ```bash
 oha -z 30s -c 200 http://127.0.0.1:8080/echo/

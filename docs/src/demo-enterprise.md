@@ -8,11 +8,11 @@ Verified against **v0.1.0** (Compose local + kind/Helm smoke).
 cd PulseGW-Docker
 make up-local
 # Admin API :9180 · Proxy :8080 · UI :8081
-export TOKEN=pulsegw-dev-token
+export TOKEN="${PULSEGW_ADMIN_TOKEN:?set PULSEGW_ADMIN_TOKEN}"
 export ADMIN=http://127.0.0.1:9180
 ```
 
-UI: http://127.0.0.1:8081 — bearer `pulsegw-dev-token`.
+UI: http://127.0.0.1:8081 — bearer `$PULSEGW_ADMIN_TOKEN`.
 
 ## 1. Login / identity
 

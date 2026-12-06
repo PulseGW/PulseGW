@@ -4,10 +4,11 @@ PulseGW has three auth layers: **Admin API**, **route plugins** (API / browser),
 
 ## Admin API token
 
-Default: YAML `admin.token` or env `PULSEGW_ADMIN_TOKEN`.
+**Required.** Set YAML `admin.token` to a unique secret (or `env:PULSEGW_ADMIN_TOKEN` / other secret ref) or export `PULSEGW_ADMIN_TOKEN`. There is no insecure default; well-known values such as `pulsegw-dev-token` are rejected at startup.
 
 ```bash
-curl -H "Authorization: Bearer pulsegw-dev-token" \
+export PULSEGW_ADMIN_TOKEN="$(openssl rand -hex 32)"
+curl -H "Authorization: Bearer $PULSEGW_ADMIN_TOKEN" \
   http://127.0.0.1:9180/admin/routes
 ```
 
@@ -24,7 +25,7 @@ When `admin.oidc` is set, the Admin API accepts **either** the static token **or
 ```yaml
 admin:
   address: "0.0.0.0:9180"
-  token: "pulsegw-dev-token"   # break-glass / automation
+  token: "env:PULSEGW_ADMIN_TOKEN"   # break-glass / automation
   oidc:
     discovery_url: "https://idp.example/.well-known/openid-configuration"
     client_id: "pulsegw-admin"
@@ -109,7 +110,7 @@ plugins:
   - name: api-key-auth
     config:
       header: X-API-Key
-      keys: ["demo-key-1"]
+      keys: ["env:PULSEGW_DEMO_API_KEY"]
 ```
 
 ## Choosing a model

@@ -34,6 +34,7 @@ fn sample_config(admin_port: u16, rbac: Option<AdminRbacConfig>) -> GatewayConfi
             scim: None,
             license: None,
             persist: None,
+            cors_origins: vec![],
         },
         tenants: vec![],
         routes: vec![Route {

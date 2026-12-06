@@ -14,11 +14,11 @@ routes:
       - name: api-key-auth
         config:
           header: X-API-Key
-          keys: ["demo-key-1"]
+          keys: ["env:PULSEGW_DEMO_API_KEY"]
 ```
 
 ```bash
-curl -H "X-API-Key: demo-key-1" http://127.0.0.1:8080/headers
+curl -H "X-API-Key: $PULSEGW_DEMO_API_KEY" http://127.0.0.1:8080/headers
 ```
 
 ## Host-based routing
@@ -78,7 +78,7 @@ upstreams:
 ## Hot-add a route via Admin
 
 ```bash
-TOKEN=pulsegw-dev-token
+TOKEN=${PULSEGW_ADMIN_TOKEN:?set PULSEGW_ADMIN_TOKEN}
 curl -X POST http://127.0.0.1:9180/admin/routes \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \

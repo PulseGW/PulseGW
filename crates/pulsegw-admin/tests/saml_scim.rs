@@ -8,6 +8,8 @@ use pulsegw_core::{
 };
 
 async fn spawn_admin() -> SocketAddr {
+    // Safety gate for /admin/auth/saml/acs/test (lab only).
+    unsafe { std::env::set_var("PULSEGW_ALLOW_SAML_TEST", "1") };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
@@ -42,6 +44,7 @@ async fn spawn_admin() -> SocketAddr {
                 groups_attribute: "groups".into(),
                 allow_test_assertion: true,
                 session_ttl_secs: 3600,
+                allowed_relay_origins: vec![],
             }),
             scim: Some(AdminScimConfig {
                 token: "scim-secret".into(),
@@ -50,6 +53,7 @@ async fn spawn_admin() -> SocketAddr {
             }),
             license: None,
             persist: None,
+            cors_origins: vec![],
         },
         tenants: vec![],
         routes: vec![],

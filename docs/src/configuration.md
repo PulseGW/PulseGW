@@ -35,7 +35,7 @@ Listener bind and `admin.address` are fixed at process start. Changing them on d
 | Field | Default | Notes |
 |-------|---------|--------|
 | `address` | `127.0.0.1:9180` | Use `0.0.0.0:9180` in containers |
-| `token` | `pulsegw-dev-token` | Static Bearer (= `superadmin`); override with `PULSEGW_ADMIN_TOKEN` |
+| `token` | _(required)_ | Static Bearer (= `superadmin`); no insecure default — use a unique secret or `env:PULSEGW_ADMIN_TOKEN` |
 | `oidc` | omit | Optional IdP for Admin API / UI |
 | `rbac` | omit | Optional OIDC group→role map; see [RBAC](./rbac.md) |
 

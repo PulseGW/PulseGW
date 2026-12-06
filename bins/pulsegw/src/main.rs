@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::{Parser, ValueEnum};
 use pulsegw_admin::{reload_from_disk, serve_admin, AdminApp, AdminSurface};
-use pulsegw_config::{build_table, load_from_file};
+use pulsegw_config::{build_table, load_from_file, validate_admin_token, SecretRef, SecretRegistry};
 use pulsegw_core::AppState;
 use pulsegw_metrics::{init_tracing, install_prometheus_recorder};
 use pulsegw_proxy::{ensure_crypto_provider, ProxyServer};
@@ -99,6 +99,18 @@ async fn main() -> anyhow::Result<()> {
             config.admin.address = addr;
         }
     }
+
+    // Resolve admin.token secret refs before serving; fail closed on empty/insecure values.
+    if SecretRef::looks_like_ref(&config.admin.token) {
+        let secrets = SecretRegistry::default();
+        let resolved = secrets
+            .resolve_raw(&config.admin.token)
+            .map_err(|e| anyhow::anyhow!("admin.token secret resolve failed: {e}"))?
+            .ok_or_else(|| anyhow::anyhow!("admin.token secret ref did not resolve"))?;
+        config.admin.token = resolved;
+    }
+    validate_admin_token(&config.admin.token)
+        .map_err(|e| anyhow::anyhow!("insecure or missing admin token: {e}"))?;
 
     let table = build_table(&config)?;
     let mut state = AppState::from_gateway(table, &config, Some(cli.config.clone()));

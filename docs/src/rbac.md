@@ -21,7 +21,7 @@ When set, OIDC JWT claim values are mapped to roles (highest match wins):
 
 ```yaml
 admin:
-  token: "pulsegw-dev-token"
+  token: "env:PULSEGW_ADMIN_TOKEN"
   oidc:
     discovery_url: "https://idp.example/.well-known/openid-configuration"
     client_id: "pulsegw-admin"

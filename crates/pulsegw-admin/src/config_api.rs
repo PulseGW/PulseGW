@@ -205,14 +205,20 @@ pub async fn backup_config(
         )
             .into_response());
     }
-    // Authored payloads (may include secret refs / tokens) — treat as sensitive.
+    // Admin (and below) get redacted backups. Superadmin break-glass may export
+    // authored payloads for disaster recovery (still treat as highly sensitive).
+    let redact = principal.role < pulsegw_core::AdminRole::Superadmin;
     let versions = state
         .store
         .export_all()
         .into_iter()
         .map(|v| ConfigBackupEntry {
             meta: v.meta,
-            payload: v.payload,
+            payload: if redact {
+                redact_gateway_config(&v.payload)
+            } else {
+                v.payload
+            },
         })
         .collect();
     Ok(Json(ConfigBackup {

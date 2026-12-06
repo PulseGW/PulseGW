@@ -12,6 +12,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tracing::{debug, info, warn};
 
 use crate::router::AdminAppState;
@@ -21,6 +22,9 @@ pub struct LeaseRecord {
     pub holder: String,
     pub expires_unix: u64,
     pub advertise_url: String,
+    /// Hex-encoded HMAC-SHA256 over `holder|expires_unix|advertise_url`.
+    #[serde(default)]
+    pub sig: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -39,6 +43,8 @@ pub struct LeaderElector {
     lease_path: PathBuf,
     ttl_secs: u64,
     renew_secs: u64,
+    hmac_secret: String,
+    allowed_advertise_urls: Vec<String>,
     is_leader: AtomicBool,
     leader_url: Mutex<Option<String>>,
 }
@@ -52,6 +58,8 @@ impl LeaderElector {
             lease_path: PathBuf::from("/tmp/pulsegw-cp.lease"),
             ttl_secs: 10,
             renew_secs: 3,
+            hmac_secret: String::new(),
+            allowed_advertise_urls: Vec::new(),
             is_leader: AtomicBool::new(true),
             leader_url: Mutex::new(None),
         })
@@ -60,6 +68,7 @@ impl LeaderElector {
     pub fn spawn(
         cfg: &pulsegw_core::AdminHaConfig,
         fallback_advertise: String,
+        admin_token: &str,
     ) -> Arc<Self> {
         if !cfg.enabled {
             return Self::disabled();
@@ -74,6 +83,20 @@ impl LeaderElector {
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(fallback_advertise);
+        let hmac_secret = cfg
+            .lease_hmac_secret
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| admin_token.to_string());
+        let mut allowed = cfg.allowed_advertise_urls.clone();
+        // Always allow our own advertise URL so a single-node HA config works.
+        if !advertise_url.is_empty()
+            && !allowed
+                .iter()
+                .any(|u| u.trim_end_matches('/') == advertise_url.trim_end_matches('/'))
+        {
+            allowed.push(advertise_url.clone());
+        }
         let this = Arc::new(Self {
             enabled: true,
             instance_id,
@@ -81,6 +104,8 @@ impl LeaderElector {
             lease_path: PathBuf::from(&cfg.lease_path),
             ttl_secs: cfg.lease_ttl_secs.max(2),
             renew_secs: cfg.renew_secs.max(1).min(cfg.lease_ttl_secs.max(2) / 2),
+            hmac_secret,
+            allowed_advertise_urls: allowed,
             is_leader: AtomicBool::new(false),
             leader_url: Mutex::new(None),
         });
@@ -118,6 +143,7 @@ impl LeaderElector {
             &self.instance_id,
             &self.advertise_url,
             self.ttl_secs,
+            &self.hmac_secret,
         ) {
             Ok(Some(lease)) => {
                 let became = !self.is_leader.load(Ordering::Acquire);
@@ -134,9 +160,19 @@ impl LeaderElector {
                 if was {
                     warn!(instance = %self.instance_id, "lost CP leadership");
                 }
-                if let Ok(lease) = read_lease(&self.lease_path) {
-                    if let Ok(mut g) = self.leader_url.lock() {
-                        *g = Some(lease.advertise_url);
+                if let Ok(lease) = read_lease_verified(&self.lease_path, &self.hmac_secret) {
+                    if advertise_url_allowed(&lease.advertise_url, &self.allowed_advertise_urls) {
+                        if let Ok(mut g) = self.leader_url.lock() {
+                            *g = Some(lease.advertise_url);
+                        }
+                    } else {
+                        warn!(
+                            url = %lease.advertise_url,
+                            "ignoring lease advertise_url outside allowlist"
+                        );
+                        if let Ok(mut g) = self.leader_url.lock() {
+                            *g = None;
+                        }
                     }
                 }
             }
@@ -144,6 +180,10 @@ impl LeaderElector {
                 debug!(error = %e, "lease tick failed");
             }
         }
+    }
+
+    pub fn allowed_leader_url(&self, url: &str) -> bool {
+        advertise_url_allowed(url, &self.allowed_advertise_urls)
     }
 }
 
@@ -154,9 +194,105 @@ fn now_unix() -> u64 {
         .as_secs()
 }
 
+fn lease_payload(holder: &str, expires_unix: u64, advertise_url: &str) -> String {
+    format!("{holder}|{expires_unix}|{advertise_url}")
+}
+
+/// HMAC-SHA256 (RFC 2104) over the lease payload.
+pub fn sign_lease(secret: &str, holder: &str, expires_unix: u64, advertise_url: &str) -> String {
+    let mac = hmac_sha256(secret.as_bytes(), lease_payload(holder, expires_unix, advertise_url).as_bytes());
+    hex_encode(&mac)
+}
+
+pub fn verify_lease_sig(secret: &str, lease: &LeaseRecord) -> bool {
+    if lease.sig.is_empty() || secret.is_empty() {
+        return false;
+    }
+    let expected = sign_lease(secret, &lease.holder, lease.expires_unix, &lease.advertise_url);
+    constant_time_eq(expected.as_bytes(), lease.sig.as_bytes())
+}
+
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    const BLOCK: usize = 64;
+    let mut key_block = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        let hashed = Sha256::digest(key);
+        key_block[..hashed.len()].copy_from_slice(&hashed);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; BLOCK];
+    let mut opad = [0x5cu8; BLOCK];
+    for i in 0..BLOCK {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message);
+    let inner_hash = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    let out = outer.finalize();
+    let mut mac = [0u8; 32];
+    mac.copy_from_slice(&out);
+    mac
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0xf) as usize] as char);
+    }
+    out
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub fn advertise_url_allowed(url: &str, allowlist: &[String]) -> bool {
+    let normalized = url.trim().trim_end_matches('/');
+    if normalized.is_empty() {
+        return false;
+    }
+    if !(normalized.starts_with("http://") || normalized.starts_with("https://")) {
+        return false;
+    }
+    // Block obvious SSRF targets even if misconfigured in allowlist.
+    let lower = normalized.to_ascii_lowercase();
+    if lower.contains("://169.254.169.254")
+        || lower.contains("://metadata.google.internal")
+        || lower.contains("://metadata.google")
+    {
+        return false;
+    }
+    allowlist
+        .iter()
+        .any(|allowed| allowed.trim().trim_end_matches('/') == normalized)
+}
+
 pub fn read_lease(path: &Path) -> Result<LeaseRecord, String> {
     let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     serde_json::from_str(&raw).map_err(|e| e.to_string())
+}
+
+pub fn read_lease_verified(path: &Path, secret: &str) -> Result<LeaseRecord, String> {
+    let lease = read_lease(path)?;
+    if !verify_lease_sig(secret, &lease) {
+        return Err("lease signature invalid".into());
+    }
+    Ok(lease)
 }
 
 /// Returns `Some(lease)` if this instance holds the lease after the call.
@@ -165,12 +301,20 @@ pub fn try_acquire_or_renew(
     holder: &str,
     advertise_url: &str,
     ttl_secs: u64,
+    hmac_secret: &str,
 ) -> Result<Option<LeaseRecord>, String> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     let now = now_unix();
-    let existing = read_lease(path).ok();
+    let existing = read_lease(path).ok().and_then(|l| {
+        if verify_lease_sig(hmac_secret, &l) {
+            Some(l)
+        } else {
+            warn!("ignoring lease with invalid signature");
+            None
+        }
+    });
     let can_take = match &existing {
         None => true,
         Some(l) if l.holder == holder => true,
@@ -180,17 +324,19 @@ pub fn try_acquire_or_renew(
     if !can_take {
         return Ok(None);
     }
+    let expires_unix = now.saturating_add(ttl_secs);
     let lease = LeaseRecord {
         holder: holder.to_string(),
-        expires_unix: now.saturating_add(ttl_secs),
+        expires_unix,
         advertise_url: advertise_url.to_string(),
+        sig: sign_lease(hmac_secret, holder, expires_unix, advertise_url),
     };
     let tmp = path.with_extension("lease.tmp");
     let body = serde_json::to_string_pretty(&lease).map_err(|e| e.to_string())?;
     std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
     // Re-read to detect lost races (best-effort).
-    let confirmed = read_lease(path)?;
+    let confirmed = read_lease_verified(path, hmac_secret)?;
     if confirmed.holder != holder {
         return Ok(None);
     }
@@ -236,6 +382,17 @@ pub async fn require_leader_or_forward(
         )
             .into_response();
     };
+
+    if !state.ha.allowed_leader_url(&leader) {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({
+                "error": "leader_url_not_allowed",
+                "message": "lease advertise_url is outside admin.ha.allowed_advertise_urls"
+            })),
+        )
+            .into_response();
+    }
 
     let uri = req.uri();
     let path_and_query = uri
@@ -293,7 +450,6 @@ pub async fn require_leader_or_forward(
             Json(serde_json::json!({
                 "error": "leader_forward_failed",
                 "message": e.to_string(),
-                "leader": leader,
             })),
         )
             .into_response(),
@@ -309,17 +465,41 @@ mod tests {
     fn acquire_and_steal_after_expiry() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("lease.json");
-        let a = try_acquire_or_renew(&path, "a", "http://a", 1)
+        let secret = "lease-secret";
+        let a = try_acquire_or_renew(&path, "a", "http://a:9180", 1, secret)
             .unwrap()
             .expect("a acquires");
         assert_eq!(a.holder, "a");
-        assert!(try_acquire_or_renew(&path, "b", "http://b", 1)
+        assert!(verify_lease_sig(secret, &a));
+        assert!(try_acquire_or_renew(&path, "b", "http://b:9180", 1, secret)
             .unwrap()
             .is_none());
         std::thread::sleep(Duration::from_millis(1100));
-        let b = try_acquire_or_renew(&path, "b", "http://b", 5)
+        let b = try_acquire_or_renew(&path, "b", "http://b:9180", 5, secret)
             .unwrap()
             .expect("b steals");
         assert_eq!(b.holder, "b");
+    }
+
+    #[test]
+    fn rejects_tampered_lease() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("lease.json");
+        let secret = "lease-secret";
+        let _ = try_acquire_or_renew(&path, "a", "http://a:9180", 30, secret)
+            .unwrap()
+            .unwrap();
+        let mut lease = read_lease(&path).unwrap();
+        lease.advertise_url = "http://169.254.169.254".into();
+        std::fs::write(&path, serde_json::to_string(&lease).unwrap()).unwrap();
+        assert!(read_lease_verified(&path, secret).is_err());
+    }
+
+    #[test]
+    fn allowlist_blocks_metadata() {
+        let allow = vec!["http://cp-a:9180".into()];
+        assert!(advertise_url_allowed("http://cp-a:9180", &allow));
+        assert!(!advertise_url_allowed("http://169.254.169.254", &allow));
+        assert!(!advertise_url_allowed("http://evil:9180", &allow));
     }
 }

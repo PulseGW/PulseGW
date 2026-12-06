@@ -35,6 +35,7 @@ fn sample_config(admin_port: u16) -> GatewayConfig {
             scim: None,
             license: None,
             persist: None,
+            cors_origins: vec![],
         },
         tenants: vec![],
         routes: vec![Route {

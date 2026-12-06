@@ -32,6 +32,7 @@ async fn spawn_admin() -> SocketAddr {
             scim: None,
             license: None,
             persist: None,
+            cors_origins: vec![],
         },
         tenants: vec![],
         routes: vec![Route {

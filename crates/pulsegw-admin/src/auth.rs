@@ -235,6 +235,7 @@ pub async fn require_bearer(
         || path == "/admin/auth/saml/login"
         || path == "/admin/auth/saml/acs"
         || path == "/admin/auth/saml/acs/test"
+        || path == "/admin/auth/saml/exchange"
         || path.starts_with("/scim/")
     {
         return next.run(req).await;

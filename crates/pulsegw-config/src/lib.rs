@@ -10,7 +10,7 @@ pub use secrets::{
 use std::fs;
 use std::path::Path;
 
-use pulsegw_core::{CoreError, GatewayConfig, RoutingTable};
+use pulsegw_core::{is_insecure_admin_token, CoreError, GatewayConfig, RoutingTable};
 use thiserror::Error;
 use tracing::info;
 
@@ -74,6 +74,27 @@ pub fn load_from_json(json: &str) -> ConfigResult<GatewayConfig> {
     Ok(config)
 }
 
+/// Reject empty / well-known insecure admin tokens.
+/// Secret refs (`env:…`, `file:…`, `secret://…`) are allowed at load time and
+/// must resolve to a concrete secret before the process serves traffic.
+pub fn validate_admin_token(token: &str) -> ConfigResult<()> {
+    let token = token.trim();
+    if SecretRef::looks_like_ref(token) {
+        return Ok(());
+    }
+    if token.is_empty() {
+        return Err(ConfigError::Core(CoreError::Validation(
+            "admin.token must not be empty; set admin.token or PULSEGW_ADMIN_TOKEN".into(),
+        )));
+    }
+    if is_insecure_admin_token(token) {
+        return Err(ConfigError::Core(CoreError::Validation(
+            "admin.token uses a well-known insecure value; set a unique secret via admin.token or PULSEGW_ADMIN_TOKEN".into(),
+        )));
+    }
+    Ok(())
+}
+
 /// Validate semantic constraints and that a RoutingTable can be built.
 pub fn validate(config: &GatewayConfig) -> ConfigResult<()> {
     if config.listeners.is_empty() {
@@ -81,11 +102,7 @@ pub fn validate(config: &GatewayConfig) -> ConfigResult<()> {
             "at least one listener is required".into(),
         )));
     }
-    if config.admin.token.trim().is_empty() {
-        return Err(ConfigError::Core(CoreError::Validation(
-            "admin.token must not be empty".into(),
-        )));
-    }
+    validate_admin_token(&config.admin.token)?;
     for listener in &config.listeners {
         if listener.protocol == pulsegw_core::ListenerProtocol::Tcp {
             let Some(ref upstream_id) = listener.upstream_id else {
@@ -177,5 +194,23 @@ routes:
     fn rejects_orphan() {
         let bad = SAMPLE.replace("upstream_id: echo", "upstream_id: missing");
         assert!(load_from_yaml(&bad).is_err());
+    }
+
+    #[test]
+    fn rejects_empty_admin_token() {
+        let bad = SAMPLE.replace("token: \"test-token\"", "token: \"\"");
+        assert!(load_from_yaml(&bad).is_err());
+    }
+
+    #[test]
+    fn rejects_insecure_admin_token() {
+        let bad = SAMPLE.replace("token: \"test-token\"", "token: \"pulsegw-dev-token\"");
+        assert!(load_from_yaml(&bad).is_err());
+    }
+
+    #[test]
+    fn allows_admin_token_secret_ref() {
+        let ok = SAMPLE.replace("token: \"test-token\"", "token: \"env:PULSEGW_ADMIN_TOKEN\"");
+        assert!(load_from_yaml(&ok).is_ok());
     }
 }

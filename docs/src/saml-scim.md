@@ -21,6 +21,10 @@ admin:
     allow_test_assertion: false
     session_ttl_secs: 28800
     require_signature: true
+    # Admin UI origins allowed for post-ACS redirect (no JWT in the URL).
+    allowed_relay_origins:
+      - "http://127.0.0.1:8081"
+      - "https://admin.example"
     idp_certificate_pem: |
       -----BEGIN CERTIFICATE-----
       …
@@ -30,10 +34,11 @@ admin:
 | Path | Auth | Notes |
 |------|------|--------|
 | `GET /admin/auth/saml/login` | public | Redirect to IdP with AuthnRequest |
-| `POST /admin/auth/saml/acs` | public | Form `SAMLResponse` → session JWT |
-| `POST /admin/auth/saml/acs/test` | public | Lab JSON assertion when `allow_test_assertion` |
+| `POST /admin/auth/saml/acs` | public | Form `SAMLResponse` → session JWT or `?saml_code=` redirect |
+| `POST /admin/auth/saml/exchange` | public | Exchange one-time `saml_code` → `{ access_token, me }` |
+| `POST /admin/auth/saml/acs/test` | public | Lab only: `allow_test_assertion` **and** `PULSEGW_ALLOW_SAML_TEST=1` |
 
-Successful ACS returns `{ access_token, me, expires_in }` (or redirects to `RelayState` with `#access_token=`). Use the token as `Authorization: Bearer …` on Admin APIs (`auth: saml`).
+Successful ACS returns `{ access_token, me, expires_in }`, or — when `RelayState` is an allowlisted absolute origin / safe relative path — redirects with a **one-time** `saml_code` query param (never `#access_token=`). The Admin UI exchanges the code at `/admin/auth/saml/exchange`. Use the resulting token as `Authorization: Bearer …` on Admin APIs (`auth: saml`).
 
 When `require_signature` is true, ACS verifies RSA-SHA256 XML-DSig against `idp_certificate_pem` (SignedInfo + Reference digests).
 

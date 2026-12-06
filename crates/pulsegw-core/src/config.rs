@@ -204,6 +204,11 @@ pub struct AdminConfig {
     /// Durable config-version backend (file / postgres). Default: memory-only.
     #[serde(default)]
     pub persist: Option<AdminPersistConfig>,
+    /// Allowed Admin UI / browser origins for CORS (exact Origin values).
+    /// Empty → local Admin UI defaults only (`http://127.0.0.1:8081`, `http://localhost:8081`).
+    /// Never mirrors arbitrary request Origins.
+    #[serde(default)]
+    pub cors_origins: Vec<String>,
 }
 
 impl Default for AdminConfig {
@@ -219,6 +224,7 @@ impl Default for AdminConfig {
             scim: None,
             license: None,
             persist: None,
+            cors_origins: Vec::new(),
         }
     }
 }
@@ -253,7 +259,8 @@ pub struct AdminSamlConfig {
     /// Optional IdP X.509 cert PEM (signature verification when `require_signature`).
     #[serde(default)]
     pub idp_certificate_pem: Option<String>,
-    #[serde(default)]
+    /// When true (default), ACS rejects unsigned assertions.
+    #[serde(default = "default_true")]
     pub require_signature: bool,
     /// Attribute name for groups (default `groups`).
     #[serde(default = "default_saml_groups_attr")]
@@ -264,6 +271,10 @@ pub struct AdminSamlConfig {
     /// Session JWT TTL seconds (default 8h).
     #[serde(default = "default_saml_session_ttl")]
     pub session_ttl_secs: u64,
+    /// Absolute `RelayState` / Admin UI origins allowed for post-ACS redirect
+    /// (e.g. `http://127.0.0.1:8081`). Empty = absolute redirects disabled.
+    #[serde(default)]
+    pub allowed_relay_origins: Vec<String>,
 }
 
 fn default_saml_groups_attr() -> String {
@@ -333,6 +344,13 @@ pub struct AdminHaConfig {
     /// URL peers should forward writes to when this instance holds the lease.
     #[serde(default)]
     pub advertise_url: Option<String>,
+    /// HMAC key for lease integrity. Defaults to `admin.token` when unset.
+    #[serde(default)]
+    pub lease_hmac_secret: Option<String>,
+    /// Allowed leader `advertise_url` values for write-forwarding (SSRF guard).
+    /// When empty, followers refuse to forward.
+    #[serde(default)]
+    pub allowed_advertise_urls: Vec<String>,
 }
 
 impl Default for AdminHaConfig {
@@ -344,6 +362,8 @@ impl Default for AdminHaConfig {
             renew_secs: default_lease_renew(),
             instance_id: None,
             advertise_url: None,
+            lease_hmac_secret: None,
+            allowed_advertise_urls: Vec::new(),
         }
     }
 }
@@ -363,7 +383,15 @@ fn default_admin_address() -> String {
 }
 
 fn default_admin_token() -> String {
-    "pulsegw-dev-token".into()
+    String::new()
+}
+
+/// Well-known insecure tokens that must never be accepted at runtime.
+pub fn is_insecure_admin_token(token: &str) -> bool {
+    matches!(
+        token.trim(),
+        "pulsegw-dev-token" | "changeme" | "change-me" | "secret" | "admin" | "password"
+    )
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

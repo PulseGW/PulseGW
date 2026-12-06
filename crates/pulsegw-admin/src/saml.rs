@@ -1,6 +1,8 @@
 //! SAML 2.0 Admin SSO (AuthnRequest + ACS → session JWT).
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Query, State};
 use axum::http::{header, StatusCode};
@@ -13,6 +15,85 @@ use uuid::Uuid;
 
 use crate::principal::{AdminAuthKind, AdminPrincipal};
 use crate::router::AdminAppState;
+
+const SAML_CODE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Default)]
+pub struct SamlCodeStore {
+    inner: Arc<Mutex<HashMap<String, SamlPendingSession>>>,
+}
+
+struct SamlPendingSession {
+    access_token: String,
+    expires_in: u64,
+    me: AdminPrincipal,
+    created: Instant,
+}
+
+impl SamlCodeStore {
+    pub fn issue(&self, access_token: String, expires_in: u64, me: AdminPrincipal) -> String {
+        let code = Uuid::new_v4().to_string();
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.retain(|_, v| v.created.elapsed() < SAML_CODE_TTL);
+            guard.insert(
+                code.clone(),
+                SamlPendingSession {
+                    access_token,
+                    expires_in,
+                    me,
+                    created: Instant::now(),
+                },
+            );
+        }
+        code
+    }
+
+    pub fn take(&self, code: &str) -> Option<(String, u64, AdminPrincipal)> {
+        let mut guard = self.inner.lock().ok()?;
+        guard.retain(|_, v| v.created.elapsed() < SAML_CODE_TTL);
+        let pending = guard.remove(code)?;
+        Some((pending.access_token, pending.expires_in, pending.me))
+    }
+}
+
+fn http_origin(absolute: &str) -> Option<String> {
+    let (scheme, rest) = absolute.split_once("://")?;
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        // Reject missing host and userinfo (credential injection).
+        return None;
+    }
+    Some(format!("{scheme}://{authority}"))
+}
+
+/// Validate RelayState for post-ACS browser redirect.
+/// Absolute URLs require an exact origin match in `allowed_relay_origins`.
+/// Relative paths must start with `/` and must not be protocol-relative (`//`).
+pub fn validate_relay_state(relay: &str, allowed_origins: &[String]) -> Option<String> {
+    let relay = relay.trim();
+    if relay.is_empty() {
+        return None;
+    }
+    if relay.starts_with("http://") || relay.starts_with("https://") {
+        let origin = http_origin(relay)?;
+        if !allowed_origins
+            .iter()
+            .any(|o| o.trim_end_matches('/') == origin)
+        {
+            return None;
+        }
+        // Drop fragment so tokens cannot be smuggled back in.
+        let clean = relay.split('#').next().unwrap_or(relay).to_string();
+        return Some(clean);
+    }
+    if relay.starts_with('/') && !relay.starts_with("//") && !relay.contains('\\') {
+        return Some(relay.to_string());
+    }
+    None
+}
 
 #[derive(Deserialize)]
 pub struct SamlLoginQuery {
@@ -32,6 +113,11 @@ pub struct SamlTestAssertion {
     pub subject: String,
     #[serde(default)]
     pub groups: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SamlExchangeBody {
+    pub code: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -250,8 +336,11 @@ pub async fn saml_login(
         urlencoding_encode(&b64)
     );
     if let Some(rs) = q.relay_state {
-        url.push_str("&RelayState=");
-        url.push_str(&urlencoding_encode(&rs));
+        // Drop unsafe absolute RelayState before it ever reaches the IdP.
+        if validate_relay_state(&rs, &cfg.allowed_relay_origins).is_some() {
+            url.push_str("&RelayState=");
+            url.push_str(&urlencoding_encode(&rs));
+        }
     }
     Redirect::temporary(&url).into_response()
 }
@@ -356,7 +445,40 @@ pub async fn saml_acs_test(
         )
             .into_response();
     }
+    // Second gate: lab-only env flag (config alone is not enough for identity injection).
+    if std::env::var("PULSEGW_ALLOW_SAML_TEST").ok().as_deref() != Some("1") {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "test assertions require PULSEGW_ALLOW_SAML_TEST=1"
+            })),
+        )
+            .into_response();
+    }
     finish_saml_login(&state, &cfg, &body.subject, body.groups, None)
+}
+
+pub async fn saml_exchange(
+    State(state): State<AdminAppState>,
+    Json(body): Json<SamlExchangeBody>,
+) -> Response {
+    let Some((access_token, expires_in, me)) = state.saml_codes.take(body.code.trim()) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "invalid or expired saml code"})),
+        )
+            .into_response();
+    };
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "access_token": access_token,
+            "token_type": "Bearer",
+            "expires_in": expires_in,
+            "me": me,
+        })),
+    )
+        .into_response()
 }
 
 fn finish_saml_login(
@@ -401,13 +523,14 @@ fn finish_saml_login(
     crate::tenancy::populate_principal_tenants(&mut principal, state.app.tenants.load().as_ref());
 
     if let Some(rs) = relay_state.as_deref() {
-        if rs.starts_with("http://") || rs.starts_with("https://") {
-            let join = if rs.contains('#') { "&" } else { "#" };
-            let dest = format!(
-                "{rs}{join}access_token={}&token_type=Bearer",
-                urlencoding_encode(&token)
-            );
-            return Redirect::temporary(&dest).into_response();
+        if let Some(dest) = validate_relay_state(rs, &cfg.allowed_relay_origins) {
+            // Never put JWTs in redirect URLs — issue a one-time code instead.
+            let code = state
+                .saml_codes
+                .issue(token, cfg.session_ttl_secs, principal.clone());
+            let sep = if dest.contains('?') { '&' } else { '?' };
+            let redirect_to = format!("{dest}{sep}saml_code={code}");
+            return Redirect::temporary(&redirect_to).into_response();
         }
     }
 
@@ -447,5 +570,28 @@ mod tests {
         let (sub, groups) = parse_saml_response_xml(xml, "groups").unwrap();
         assert_eq!(sub, "alice@corp");
         assert!(groups.contains(&"pulsegw-admins".into()));
+    }
+
+    #[test]
+    fn rejects_absolute_relay_without_allowlist() {
+        assert!(validate_relay_state("https://evil.example/steal", &[]).is_none());
+    }
+
+    #[test]
+    fn accepts_allowlisted_origin_only() {
+        let allowed = vec!["https://admin.example".into()];
+        let got =
+            validate_relay_state("https://admin.example/login", &allowed).expect("allowed");
+        assert!(got.starts_with("https://admin.example/login"));
+        assert!(validate_relay_state("https://evil.example/login", &allowed).is_none());
+    }
+
+    #[test]
+    fn accepts_safe_relative_relay() {
+        assert_eq!(
+            validate_relay_state("/login", &[]).as_deref(),
+            Some("/login")
+        );
+        assert!(validate_relay_state("//evil.example/steal", &[]).is_none());
     }
 }

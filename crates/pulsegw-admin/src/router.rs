@@ -24,7 +24,7 @@ use crate::config_api::{
     list_config_versions, restore_config, rollback_config,
 };
 use crate::ha::{ha_status, require_leader_or_forward, LeaderElector};
-use crate::saml::{saml_acs, saml_acs_test, saml_login};
+use crate::saml::{saml_acs, saml_acs_test, saml_exchange, saml_login, SamlCodeStore};
 use crate::scim::{
     admin_scim_directory, create_scim_group, create_scim_user, delete_scim_user, get_scim_group,
     get_scim_user, list_scim_groups, list_scim_users, scim_service_provider_config, ScimDirectory,
@@ -58,6 +58,7 @@ pub struct AdminApp {
     pub changes: Arc<ChangeStore>,
     pub ha: Arc<LeaderElector>,
     pub scim: Arc<Mutex<ScimDirectory>>,
+    pub saml_codes: SamlCodeStore,
 }
 
 impl AdminApp {
@@ -111,7 +112,7 @@ impl AdminApp {
             .and_then(|s| s.persist_path.clone());
         let advertise = format!("http://{}", admin_cfg.address);
         let ha = match admin_cfg.ha.as_ref() {
-            Some(cfg) => LeaderElector::spawn(cfg, advertise),
+            Some(cfg) => LeaderElector::spawn(cfg, advertise, &admin_cfg.token),
             None => LeaderElector::disabled(),
         };
         Self {
@@ -123,6 +124,7 @@ impl AdminApp {
             changes: Arc::new(ChangeStore::default()),
             ha,
             scim: Arc::new(Mutex::new(ScimDirectory::with_persist_path(scim_path))),
+            saml_codes: SamlCodeStore::default(),
         }
     }
 }
@@ -137,6 +139,7 @@ pub struct AdminAppState {
     pub changes: Arc<ChangeStore>,
     pub ha: Arc<LeaderElector>,
     pub scim: Arc<Mutex<ScimDirectory>>,
+    pub saml_codes: SamlCodeStore,
 }
 
 impl From<&AdminApp> for AdminAppState {
@@ -149,6 +152,7 @@ impl From<&AdminApp> for AdminAppState {
             changes: app.changes.clone(),
             ha: app.ha.clone(),
             scim: app.scim.clone(),
+            saml_codes: app.saml_codes.clone(),
         }
     }
 }
@@ -157,8 +161,43 @@ pub fn build_router(app: AdminApp) -> Router {
     build_router_with_surface(app, AdminSurface::Full)
 }
 
+fn admin_cors_layer(cors_origins: &[String]) -> CorsLayer {
+    let defaults = [
+        "http://127.0.0.1:8081",
+        "http://localhost:8081",
+    ];
+    let list: Vec<header::HeaderValue> = if cors_origins.is_empty() {
+        defaults
+            .iter()
+            .filter_map(|o| o.parse().ok())
+            .collect()
+    } else {
+        cors_origins
+            .iter()
+            .filter_map(|o| o.trim().parse().ok())
+            .collect()
+    };
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(list))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::IF_MATCH,
+        ])
+        .allow_credentials(false)
+        .expose_headers(Any)
+}
+
 pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router {
     let metrics_handle = app.metrics.clone();
+    let cors = admin_cors_layer(&app.state.admin_config.load().cors_origins);
     let state = AdminAppState::from(&app);
 
     let metrics_route = {
@@ -182,6 +221,10 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
         .route(
             "/admin/auth/saml/acs/test",
             axum::routing::post(saml_acs_test),
+        )
+        .route(
+            "/admin/auth/saml/exchange",
+            axum::routing::post(saml_exchange),
         )
         .route("/admin/me", get(me))
         .route(
@@ -346,24 +389,7 @@ pub fn build_router_with_surface(app: AdminApp, surface: AdminSurface) -> Router
             require_bearer,
         ))
         .layer(TraceLayer::new_for_http())
-        .layer(
-            CorsLayer::new()
-                .allow_origin(AllowOrigin::mirror_request())
-                .allow_methods([
-                    Method::GET,
-                    Method::POST,
-                    Method::PUT,
-                    Method::DELETE,
-                    Method::OPTIONS,
-                ])
-                .allow_headers([
-                    header::AUTHORIZATION,
-                    header::CONTENT_TYPE,
-                    header::IF_MATCH,
-                ])
-                .allow_credentials(false)
-                .expose_headers(Any),
-        )
+        .layer(cors)
         .with_state(state)
 }
 

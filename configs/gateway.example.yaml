@@ -16,7 +16,8 @@ listeners:
 
 admin:
   address: "127.0.0.1:9180"
-  token: "pulsegw-dev-token"
+  # Required — set PULSEGW_ADMIN_TOKEN (e.g. `openssl rand -hex 32`) or a literal unique secret.
+  token: "env:PULSEGW_ADMIN_TOKEN"
   # Optional OIDC + RBAC (see docs/src/rbac.md):
   # oidc:
   #   discovery_url: "https://idp.example/.well-known/openid-configuration"
@@ -33,7 +34,7 @@ admin:
 consumers:
   - username: alice
     # Prefer secret refs in production, e.g. env:ALICE_API_KEY or secret://binding/alice
-    api_key: "alice-key"
+    api_key: "env:PULSEGW_ALICE_API_KEY" # optional demo consumer; omit env to leave unresolved until set
     labels:
       team: demo
 
@@ -123,13 +124,14 @@ routes:
         config:
           header: X-API-Key
           keys:
-            - "demo-key-1"
-            - "demo-key-2"
+            # Set PULSEGW_DEMO_API_KEY (or replace with a secret ref / literal unique key).
+            - "env:PULSEGW_DEMO_API_KEY"
       - name: jwt-auth
         enabled: false
         config:
           algorithm: HS256
-          secret: "change-me-in-production"
+          # Enable only after setting a real secret (literal or env:/file:/secret:// ref).
+          secret: "env:PULSEGW_JWT_HS256_SECRET"
           # RS256 / OIDC resource server:
           # algorithm: RS256
           # oidc_discovery_url: "https://idp.example/.well-known/openid-configuration"
