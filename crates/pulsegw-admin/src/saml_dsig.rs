@@ -9,14 +9,62 @@ use rsa::RsaPublicKey;
 use sha2::{Digest, Sha256 as Sha256Digest};
 use x509_parser::prelude::*;
 
-/// Verify an XML Signature using the IdP certificate (RSA-SHA256).
-///
-/// Checks SignatureValue over (approx exclusive-c14n) SignedInfo and Reference
-/// DigestValues when fragment URIs are present.
+/// Strip XML comments to reduce comment-based XSW / parser confusion.
+pub fn strip_xml_comments(xml: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        let Some(end) = after.find("-->") else {
+            return Err("unclosed XML comment".into());
+        };
+        rest = &after[end + 3..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// Prefer SAML Assertion element(s) as the only identity scope (XSW mitigation).
+pub fn assertion_parse_scope(xml: &str) -> String {
+    let mut parts = Vec::new();
+    let mut rest = xml;
+    while let Some(idx) = rest.find("<Assertion").or_else(|| rest.find("<saml:Assertion")) {
+        let slice = &rest[idx..];
+        let tag = if slice.starts_with("<saml:Assertion") {
+            "saml:Assertion"
+        } else {
+            "Assertion"
+        };
+        if let Some(el) = extract_element_from(slice, tag) {
+            parts.push(el.clone());
+            rest = &rest[idx + el.len()..];
+        } else {
+            break;
+        }
+    }
+    if parts.is_empty() {
+        xml.to_string()
+    } else {
+        parts.join("")
+    }
+}
+
+/// Verify signature and return XML scoped to digest-referenced Assertion material
+/// (falls back to all Assertion elements in the document).
 pub fn verify_xml_signature(xml: &str, idp_certificate_pem: &str) -> Result<(), String> {
+    let _ = verify_xml_signature_scoped(xml, idp_certificate_pem)?;
+    Ok(())
+}
+
+pub fn verify_xml_signature_scoped(
+    xml: &str,
+    idp_certificate_pem: &str,
+) -> Result<String, String> {
+    let xml = strip_xml_comments(xml)?;
     let pubkey = load_rsa_public_key(idp_certificate_pem)?;
-    let sig_xml = extract_element(xml, "Signature")
-        .or_else(|| extract_element(xml, "ds:Signature"))
+    let sig_xml = extract_element(&xml, "Signature")
+        .or_else(|| extract_element(&xml, "ds:Signature"))
         .ok_or_else(|| "Signature element missing".to_string())?;
 
     let signed_info = extract_element(&sig_xml, "SignedInfo")
@@ -52,11 +100,47 @@ pub fn verify_xml_signature(xml: &str, idp_certificate_pem: &str) -> Result<(), 
         .verify(&signed_bytes, &signature)
         .map_err(|_| "RSA signature verification failed".to_string())?;
 
-    verify_references(xml, &sig_xml)?;
-    Ok(())
+    let referenced = collect_reference_targets(&xml, &sig_xml)?;
+    verify_reference_digests(&xml, &sig_xml)?;
+
+    let mut assertions = Vec::new();
+    for target in &referenced {
+        if target.contains("<Assertion") || target.contains("<saml:Assertion") {
+            assertions.push(assertion_parse_scope(target));
+        }
+    }
+    if !assertions.is_empty() {
+        return Ok(assertions.join(""));
+    }
+    Ok(assertion_parse_scope(&xml))
 }
 
-fn verify_references(doc: &str, sig_xml: &str) -> Result<(), String> {
+fn collect_reference_targets(doc: &str, sig_xml: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut rest = sig_xml;
+    while let Some(idx) = rest.find("<Reference") {
+        let after = &rest[idx..];
+        let end = after
+            .find("/>")
+            .map(|i| i + 2)
+            .or_else(|| after.find("</Reference>").map(|i| i + "</Reference>".len()));
+        let Some(end) = end else { break };
+        let block = &after[..end];
+        let uri = attr_in_open(block, "URI").unwrap_or_default();
+        if uri.is_empty() {
+            out.push(strip_signatures(doc));
+        } else if let Some(id) = uri.strip_prefix('#') {
+            out.push(
+                find_element_by_id(doc, id)
+                    .ok_or_else(|| format!("Reference URI id not found: {id}"))?,
+            );
+        }
+        rest = &after[end..];
+    }
+    Ok(out)
+}
+
+fn verify_reference_digests(doc: &str, sig_xml: &str) -> Result<(), String> {
     let mut rest = sig_xml;
     let mut saw = false;
     while let Some(idx) = rest.find("<Reference") {
@@ -64,7 +148,7 @@ fn verify_references(doc: &str, sig_xml: &str) -> Result<(), String> {
         let after = &rest[idx..];
         let end = after
             .find("/>")
-            .and_then(|i| Some(i + 2))
+            .map(|i| i + 2)
             .or_else(|| after.find("</Reference>").map(|i| i + "</Reference>".len()));
         let Some(end) = end else { break };
         let block = &after[..end];
@@ -261,5 +345,21 @@ mod tests {
         let xml = r#"<Response><Assertion><NameID>a</NameID></Assertion></Response>"#;
         assert!(verify_xml_signature(xml, "-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----").is_err());
         assert!(verify_xml_signature(xml, "not-pem").is_err());
+    }
+
+    #[test]
+    fn assertion_scope_ignores_outer_nameid() {
+        let xml = r#"<Response><NameID>attacker</NameID><Assertion ID="a1"><Subject><NameID>alice</NameID></Subject></Assertion></Response>"#;
+        let scope = assertion_parse_scope(xml);
+        assert!(scope.contains("alice"));
+        assert!(!scope.contains("attacker"));
+    }
+
+    #[test]
+    fn strip_comments_removes_wrapped_payload() {
+        let xml = r#"<a><!-- <NameID>evil</NameID> --><b>ok</b></a>"#;
+        let cleaned = strip_xml_comments(xml).unwrap();
+        assert!(!cleaned.contains("evil"));
+        assert!(cleaned.contains("<b>ok</b>"));
     }
 }

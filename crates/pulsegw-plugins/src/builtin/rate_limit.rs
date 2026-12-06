@@ -11,6 +11,7 @@ use http::{Request, Response, StatusCode};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 
 use crate::context::ProxyContext;
@@ -68,15 +69,52 @@ fn resolve_redis_url(cfg: &RateLimitConfig) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+/// Derive a key-HMAC secret from Redis URL password and/or `PULSEGW_REDIS_KEY_HMAC`.
+fn redis_key_hmac_secret(url: &str) -> String {
+    if let Ok(explicit) = std::env::var("PULSEGW_REDIS_KEY_HMAC") {
+        if !explicit.trim().is_empty() {
+            return explicit;
+        }
+    }
+    // Prefer the Redis password embedded in the URL when present.
+    if let Some(rest) = url.strip_prefix("redis://").or_else(|| url.strip_prefix("rediss://"))
+    {
+        if let Some(at) = rest.find('@') {
+            let creds = &rest[..at];
+            if let Some((_, pass)) = creds.split_once(':') {
+                if !pass.is_empty() {
+                    return pass.to_string();
+                }
+            }
+        }
+    }
+    // Fallback: namespace with URL host so keys aren't trivially guessable across tenants.
+    url.to_string()
+}
+
+fn hmac_identity(secret: &str, identity: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(secret.as_bytes());
+    hasher.update(b"|");
+    hasher.update(identity.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
 /// Fixed-window counter in Redis: at most `limit` hits per 1s bucket.
 pub struct RedisRateLimiter {
     conn: ConnectionManager,
     limit: u32,
     prefix: String,
+    key_secret: String,
 }
 
 impl RedisRateLimiter {
-    pub async fn connect(url: &str, limit: u32, prefix: String) -> PluginResult<Self> {
+    pub async fn connect(
+        url: &str,
+        limit: u32,
+        prefix: String,
+        key_secret: String,
+    ) -> PluginResult<Self> {
         let client = redis::Client::open(url).map_err(|e| {
             PluginError::Config("rate-limit".into(), format!("invalid redis_url: {e}"))
         })?;
@@ -87,6 +125,7 @@ impl RedisRateLimiter {
             conn,
             limit: limit.max(1),
             prefix,
+            key_secret,
         })
     }
 }
@@ -98,7 +137,8 @@ impl DistributedRateLimiter for RedisRateLimiter {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let redis_key = format!("{}:{}:{}", self.prefix, key, bucket);
+        let id = hmac_identity(&self.key_secret, key);
+        let redis_key = format!("{}:{}:{}", self.prefix, id, bucket);
         let mut conn = self.conn.clone();
         let count: u64 = conn.incr(&redis_key, 1u64).await.map_err(|e| {
             PluginError::Runtime("rate-limit".into(), format!("redis INCR failed: {e}"))
@@ -117,6 +157,7 @@ struct LazyRedisLimiter {
     url: String,
     limit: u32,
     prefix: String,
+    key_secret: String,
     cell: OnceCell<Arc<dyn DistributedRateLimiter>>,
 }
 
@@ -124,8 +165,13 @@ impl LazyRedisLimiter {
     async fn get(&self) -> PluginResult<&Arc<dyn DistributedRateLimiter>> {
         self.cell
             .get_or_try_init(|| async {
-                let lim =
-                    RedisRateLimiter::connect(&self.url, self.limit, self.prefix.clone()).await?;
+                let lim = RedisRateLimiter::connect(
+                    &self.url,
+                    self.limit,
+                    self.prefix.clone(),
+                    self.key_secret.clone(),
+                )
+                .await?;
                 Ok(Arc::new(lim) as Arc<dyn DistributedRateLimiter>)
             })
             .await
@@ -202,6 +248,27 @@ impl Plugin for RateLimitPlugin {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redis_key_hmac_is_stable_and_secret_dependent() {
+        let a = hmac_identity("secret-a", "consumer-1");
+        let b = hmac_identity("secret-a", "consumer-1");
+        let c = hmac_identity("secret-b", "consumer-1");
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert_eq!(a.len(), 64);
+    }
+
+    #[test]
+    fn redis_key_secret_prefers_url_password() {
+        let s = redis_key_hmac_secret("redis://:s3cret@redis:6379");
+        assert_eq!(s, "s3cret");
+    }
+}
+
 pub struct RateLimitFactory;
 
 impl PluginFactory for RateLimitFactory {
@@ -232,6 +299,7 @@ impl PluginFactory for RateLimitFactory {
             } else {
                 cfg.redis_prefix.clone()
             };
+            let key_secret = redis_key_hmac_secret(&url);
             // Defer Redis connect until the first request — `create()` runs on the
             // request path inside the Tokio runtime, so `block_on` would panic.
             return Ok(Arc::new(RateLimitPlugin {
@@ -239,6 +307,7 @@ impl PluginFactory for RateLimitFactory {
                     url,
                     limit,
                     prefix,
+                    key_secret,
                     cell: OnceCell::new(),
                 }),
                 key_by: cfg.key_by,

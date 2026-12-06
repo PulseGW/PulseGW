@@ -28,3 +28,4 @@ wasmtime = { workspace = true }
 mlua = { workspace = true }
 redis = { workspace = true }
 reqwest = { workspace = true }
+sha2 = { workspace = true }

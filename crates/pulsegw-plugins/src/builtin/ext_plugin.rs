@@ -20,6 +20,7 @@ use crate::trait_plugin::{BoxBody, Plugin, PluginAction, PluginFactory};
 #[derive(Clone, Debug, Deserialize)]
 struct ExtPluginConfig {
     /// HTTP(S) URL of the sidecar (e.g. `http://127.0.0.1:9099/ext`).
+    /// Default: loopback-only unless `allow_remote_http` / env override.
     #[serde(default)]
     http_url: Option<String>,
     /// Unix domain socket path for HTTP/1 over UDS.
@@ -27,6 +28,31 @@ struct ExtPluginConfig {
     unix_socket: Option<String>,
     #[serde(default = "default_timeout_ms")]
     timeout_ms: u64,
+    /// Allow non-loopback `http_url` (explicit opt-in; prefer UDS or loopback).
+    #[serde(default)]
+    allow_remote_http: bool,
+}
+
+fn assert_loopback_http_url(url: &str) -> PluginResult<()> {
+    let host = pulsegw_core::http_url_host(url).ok_or_else(|| {
+        PluginError::Config("ext-plugin".into(), "http_url has invalid host".into())
+    })?;
+    let host = host.trim().trim_matches(|c| c == '[' || c == ']');
+    let lower = host.to_ascii_lowercase();
+    let ok = lower == "localhost"
+        || lower == "127.0.0.1"
+        || lower == "::1"
+        || lower == "0:0:0:0:0:0:0:1";
+    if !ok {
+        return Err(PluginError::Config(
+            "ext-plugin".into(),
+            format!(
+                "http_url host `{host}` must be loopback (127.0.0.1/::1/localhost); \
+                 set allow_remote_http=true or PULSEGW_ALLOW_REMOTE_EXT_PLUGIN=1 only if trusted"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn default_timeout_ms() -> u64 {
@@ -190,6 +216,28 @@ impl Plugin for ExtPlugin {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_non_loopback_http_url() {
+        assert!(assert_loopback_http_url("http://evil.example/ext").is_err());
+        assert!(assert_loopback_http_url("http://10.0.0.5:9099/ext").is_err());
+        assert!(assert_loopback_http_url("http://127.0.0.1:9099/ext").is_ok());
+        assert!(assert_loopback_http_url("http://localhost:9099/ext").is_ok());
+    }
+
+    #[test]
+    fn create_rejects_remote_by_default() {
+        let factory = ExtPluginFactory;
+        let cfg = serde_json::json!({"http_url": "http://sidecar.internal:9099/ext"});
+        assert!(factory.create(&cfg).is_err());
+        let local = serde_json::json!({"http_url": "http://127.0.0.1:9099/ext"});
+        assert!(factory.create(&local).is_ok());
+    }
+}
+
 pub struct ExtPluginFactory;
 
 impl PluginFactory for ExtPluginFactory {
@@ -215,8 +263,16 @@ impl PluginFactory for ExtPluginFactory {
                 "set exactly one of http_url or unix_socket".into(),
             ));
         }
+        let http_url = cfg.http_url.filter(|s| !s.trim().is_empty());
+        if let Some(ref url) = http_url {
+            let allow_remote = cfg.allow_remote_http
+                || std::env::var("PULSEGW_ALLOW_REMOTE_EXT_PLUGIN").ok().as_deref() == Some("1");
+            if !allow_remote {
+                assert_loopback_http_url(url)?;
+            }
+        }
         Ok(Arc::new(ExtPlugin {
-            http_url: cfg.http_url.filter(|s| !s.trim().is_empty()),
+            http_url,
             unix_socket: cfg.unix_socket.filter(|s| !s.trim().is_empty()),
             timeout: Duration::from_millis(cfg.timeout_ms.max(1)),
         }))

@@ -188,11 +188,26 @@ fn civil_from_days(days: i32) -> (i32, u32, u32) {
 }
 
 /// Extract NameID + attribute values from a (possibly base64) SAML Response XML.
+///
+/// Identity is taken only from `<Assertion>` scope (XSW mitigation). Comments are
+/// stripped before parsing.
 pub fn parse_saml_response_xml(
     raw_or_b64: &str,
     groups_attr: &str,
 ) -> Result<(String, Vec<String>), String> {
-    let xml = if raw_or_b64.trim_start().starts_with('<') {
+    parse_saml_response_xml_scoped(raw_or_b64, groups_attr, None)
+}
+
+/// Like [`parse_saml_response_xml`], but when `forced_scope` is set (signed
+/// Assertion material from XML-DSig), only that scope is parsed.
+pub fn parse_saml_response_xml_scoped(
+    raw_or_b64: &str,
+    groups_attr: &str,
+    forced_scope: Option<&str>,
+) -> Result<(String, Vec<String>), String> {
+    let xml = if let Some(scope) = forced_scope {
+        scope.to_string()
+    } else if raw_or_b64.trim_start().starts_with('<') {
         raw_or_b64.to_string()
     } else {
         use base64::Engine;
@@ -202,6 +217,9 @@ pub fn parse_saml_response_xml(
             .map_err(|e| format!("saml base64: {e}"))?;
         String::from_utf8(bytes).map_err(|e| format!("saml utf8: {e}"))?
     };
+
+    let xml = crate::saml_dsig::strip_xml_comments(&xml)?;
+    let xml = crate::saml_dsig::assertion_parse_scope(&xml);
 
     let subject = extract_tag(&xml, "NameID")
         .or_else(|| extract_tag(&xml, "saml:NameID"))
@@ -404,12 +422,35 @@ pub async fn saml_acs(
                 }
             }
         };
-        if let Err(e) = crate::saml_dsig::verify_xml_signature(&xml_for_sig, pem) {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error": format!("saml signature: {e}")})),
-            )
-                .into_response();
+        match crate::saml_dsig::verify_xml_signature_scoped(&xml_for_sig, pem) {
+            Ok(signed_scope) => {
+                let (subject, groups) =
+                    match parse_saml_response_xml_scoped(raw, &cfg.groups_attribute, Some(&signed_scope))
+                    {
+                        Ok(v) => v,
+                        Err(e) => {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(serde_json::json!({"error": e})),
+                            )
+                                .into_response();
+                        }
+                    };
+                return finish_saml_login(
+                    &state,
+                    &cfg,
+                    &subject,
+                    groups,
+                    form.relay_state.clone(),
+                );
+            }
+            Err(e) => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({"error": format!("saml signature: {e}")})),
+                )
+                    .into_response();
+            }
         }
     }
 
@@ -570,6 +611,19 @@ mod tests {
         let (sub, groups) = parse_saml_response_xml(xml, "groups").unwrap();
         assert_eq!(sub, "alice@corp");
         assert!(groups.contains(&"pulsegw-admins".into()));
+    }
+
+    #[test]
+    fn xsw_ignores_nameid_outside_assertion() {
+        let xml = r#"
+        <Response>
+          <NameID>attacker@evil</NameID>
+          <Assertion>
+            <Subject><NameID>alice@corp</NameID></Subject>
+          </Assertion>
+        </Response>"#;
+        let (sub, _) = parse_saml_response_xml(xml, "groups").unwrap();
+        assert_eq!(sub, "alice@corp");
     }
 
     #[test]
