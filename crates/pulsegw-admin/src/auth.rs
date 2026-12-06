@@ -24,6 +24,7 @@ struct JwksCache {
 
 impl JwksCache {
     fn fetch(oidc: &AdminOidcConfig) -> Result<Self, String> {
+        pulsegw_core::assert_safe_oidc_url(&oidc.discovery_url, "admin.oidc.discovery_url")?;
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(10))
             .build()
@@ -34,6 +35,7 @@ impl JwksCache {
             .and_then(|r| r.error_for_status())
             .and_then(|r| r.json())
             .map_err(|e| format!("oidc discovery: {e}"))?;
+        pulsegw_core::assert_safe_oidc_url(&disc.jwks_uri, "admin.oidc jwks_uri")?;
         let mut cache = Self {
             keys: HashMap::new(),
             first: None,
@@ -194,11 +196,13 @@ fn validate_oidc_bearer(
     if let Some(iss) = oidc.issuer.as_ref().or(issuer.as_ref()) {
         validation.set_issuer(&[iss.as_str()]);
     }
-    if let Some(ref aud) = oidc.audience {
-        validation.set_audience(&[aud.as_str()]);
-    } else {
-        validation.validate_aud = false;
-    }
+    // Default aud expectation to client_id so tokens for other apps are rejected.
+    let aud = oidc
+        .audience
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(oidc.client_id.as_str());
+    validation.set_audience(&[aud]);
 
     let data = decode::<serde_json::Value>(token, &key, &validation).map_err(|e| e.to_string())?;
     let subject = data
@@ -213,6 +217,17 @@ fn validate_oidc_bearer(
         subject,
         claim_values,
     })
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 fn resolve_oidc_role(rbac: Option<&AdminRbacConfig>, claim_values: &[String]) -> AdminRole {
@@ -253,7 +268,7 @@ pub async fn require_bearer(
     }
 
     let admin = state.app.admin_config.load();
-    let mut principal = if bearer == admin.token.as_str() {
+    let mut principal = if constant_time_eq(bearer.as_bytes(), admin.token.as_bytes()) {
         AdminPrincipal::break_glass_token()
     } else if admin.saml.is_some() {
         if let Ok(p) = crate::saml::validate_session_token(&admin.token, bearer) {

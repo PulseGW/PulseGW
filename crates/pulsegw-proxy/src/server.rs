@@ -518,8 +518,13 @@ impl ProxyServer {
                     .sticky_cookie
                     .clone()
                     .unwrap_or_else(|| "pulsegw_sticky".into());
+                let secure = if forwarded_proto == "https" {
+                    "; Secure"
+                } else {
+                    ""
+                };
                 let cookie = format!(
-                    "{cookie_name}={}; Path=/; HttpOnly; SameSite=Lax",
+                    "{cookie_name}={}; Path=/; HttpOnly; SameSite=Lax{secure}",
                     peer.index
                 );
                 if let Ok(v) = HeaderValue::from_str(&cookie) {

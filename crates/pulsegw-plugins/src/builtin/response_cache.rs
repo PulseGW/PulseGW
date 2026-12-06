@@ -115,8 +115,9 @@ pub struct ResponseCachePlugin {
 }
 
 impl ResponseCachePlugin {
-    fn cache_key(&self, req: &Request<BoxBody>) -> String {
-        let mut key = format!("{} {}", req.method(), req.uri());
+    fn cache_key(&self, ctx: &ProxyContext, req: &Request<BoxBody>) -> String {
+        // Include route id so two routes sharing a URI pattern cannot poison each other.
+        let mut key = format!("{} {} {}", ctx.route.id, req.method(), req.uri());
         for name in &self.key_headers {
             let val = req
                 .headers()
@@ -155,7 +156,7 @@ impl Plugin for ResponseCachePlugin {
             return Ok(PluginAction::Continue);
         }
 
-        let key = self.cache_key(req);
+        let key = self.cache_key(ctx, req);
         ctx.set_ext("cache_key", key.clone());
 
         let hit = {

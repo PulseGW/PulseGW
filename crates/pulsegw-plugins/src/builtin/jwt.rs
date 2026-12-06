@@ -30,9 +30,12 @@ struct JwtConfig {
     /// Required JWT `iss` claim when set.
     #[serde(default)]
     issuer: Option<String>,
-    /// Required JWT `aud` claim when set.
+    /// Required JWT `aud` claim. Required unless `skip_audience_validation` is true.
     #[serde(default)]
     audience: Option<String>,
+    /// Lab-only escape hatch. Default false — missing `audience` is a config error.
+    #[serde(default)]
+    skip_audience_validation: bool,
     /// JWKS cache refresh interval (seconds). Default 300.
     #[serde(default = "default_jwks_refresh")]
     jwks_refresh_secs: u64,
@@ -293,6 +296,7 @@ impl Plugin for JwtAuthPlugin {
         if let Some(ref aud) = self.audience {
             validation.set_audience(&[aud]);
         } else {
+            // skip_audience_validation was accepted at plugin build time.
             validation.validate_aud = false;
         }
 
@@ -314,6 +318,8 @@ impl Plugin for JwtAuthPlugin {
 
 fn resolve_jwks_url(cfg: &JwtConfig) -> PluginResult<(String, Option<String>)> {
     if let Some(url) = cfg.jwks_url.as_deref().filter(|s| !s.is_empty()) {
+        pulsegw_core::assert_safe_oidc_url(url, "jwks_url")
+            .map_err(|e| PluginError::Config("jwt-auth".into(), e))?;
         return Ok((url.to_string(), cfg.issuer.clone()));
     }
     let discovery = cfg
@@ -326,6 +332,8 @@ fn resolve_jwks_url(cfg: &JwtConfig) -> PluginResult<(String, Option<String>)> {
                 "asymmetric JWT requires public_key_pem, jwks_url, or oidc_discovery_url".into(),
             )
         })?;
+    pulsegw_core::assert_safe_oidc_url(discovery, "oidc_discovery_url")
+        .map_err(|e| PluginError::Config("jwt-auth".into(), e))?;
 
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -342,6 +350,8 @@ fn resolve_jwks_url(cfg: &JwtConfig) -> PluginResult<(String, Option<String>)> {
     let doc: OidcDiscovery = serde_json::from_slice(&body).map_err(|e| {
         PluginError::Config("jwt-auth".into(), format!("oidc discovery json: {e}"))
     })?;
+    pulsegw_core::assert_safe_oidc_url(&doc.jwks_uri, "jwks_uri from discovery")
+        .map_err(|e| PluginError::Config("jwt-auth".into(), e))?;
     let issuer = cfg.issuer.clone().or(doc.issuer);
     Ok((doc.jwks_uri, issuer))
 }
@@ -372,6 +382,24 @@ impl PluginFactory for JwtAuthFactory {
             PluginError::Config("jwt-auth".into(), e.to_string())
         })?;
 
+        let audience = match (
+            cfg.audience
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            cfg.skip_audience_validation,
+        ) {
+            (Some(aud), _) => Some(aud.to_string()),
+            (None, true) => None,
+            (None, false) => {
+                return Err(PluginError::Config(
+                    "jwt-auth".into(),
+                    "audience is required (or set skip_audience_validation: true for lab only)"
+                        .into(),
+                ));
+            }
+        };
+
         let wants_jwks = cfg.jwks_url.as_deref().is_some_and(|s| !s.is_empty())
             || cfg
                 .oidc_discovery_url
@@ -386,7 +414,6 @@ impl PluginFactory for JwtAuthFactory {
         let is_hs = matches!(alg_name.as_str(), "HS256" | "") && !wants_jwks && !has_pem;
 
         let mut issuer = cfg.issuer.clone();
-        let audience = cfg.audience.clone();
 
         let (key_source, algorithms) = if is_hs {
             if cfg.secret.is_empty() {

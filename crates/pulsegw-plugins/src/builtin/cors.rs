@@ -23,7 +23,8 @@ struct CorsConfig {
 }
 
 fn default_origin() -> String {
-    "*".into()
+    // Empty forces operators to set an explicit allow list (no implicit "*").
+    String::new()
 }
 fn default_methods() -> String {
     "GET,POST,PUT,PATCH,DELETE,OPTIONS".into()
@@ -118,6 +119,12 @@ impl PluginFactory for CorsFactory {
                 PluginError::Config("cors".into(), e.to_string())
             })?
         };
+        if cfg.allow_origins.trim().is_empty() {
+            return Err(PluginError::Config(
+                "cors".into(),
+                "allow_origins must be set explicitly (prefer concrete origins over *)".into(),
+            ));
+        }
         Ok(Arc::new(CorsPlugin { cfg }))
     }
 }

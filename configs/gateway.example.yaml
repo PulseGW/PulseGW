@@ -132,6 +132,8 @@ routes:
           algorithm: HS256
           # Enable only after setting a real secret (literal or env:/file:/secret:// ref).
           secret: "env:PULSEGW_JWT_HS256_SECRET"
+          audience: "pulsegw"
+          # skip_audience_validation: true  # lab only
           # RS256 / OIDC resource server:
           # algorithm: RS256
           # oidc_discovery_url: "https://idp.example/.well-known/openid-configuration"

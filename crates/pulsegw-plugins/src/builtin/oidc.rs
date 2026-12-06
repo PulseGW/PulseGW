@@ -501,15 +501,21 @@ impl Plugin for OidcAuthPlugin {
             )));
         }
 
-        let return_to = format!(
-            "{}{}",
-            path,
-            req.uri()
-                .query()
-                .map(|q| format!("?{q}"))
-                .unwrap_or_default()
-        );
+        let return_to = safe_return_to(path, req.uri().query());
         self.start_login(&return_to).await
+    }
+}
+
+/// Only allow same-origin relative paths (block `//evil` open redirects).
+fn safe_return_to(path: &str, query: Option<&str>) -> String {
+    let path = if path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') {
+        path
+    } else {
+        "/"
+    };
+    match query {
+        Some(q) if !q.is_empty() => format!("{path}?{q}"),
+        _ => path.to_string(),
     }
 }
 

@@ -8,6 +8,36 @@ use tracing::{info, warn};
 
 use crate::store::{ConfigVersion, ConfigVersionMeta};
 
+fn sslmode_from_url(url: &str) -> String {
+    url.split(&['?', '&'][..])
+        .find_map(|part| part.strip_prefix("sslmode="))
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn connect_postgres(url: &str) -> Result<postgres::Client, String> {
+    let mode = sslmode_from_url(url);
+    if mode == "disable" {
+        if std::env::var("PULSEGW_ALLOW_INSECURE_POSTGRES")
+            .ok()
+            .as_deref()
+            != Some("1")
+        {
+            return Err(
+                "postgres sslmode=disable requires PULSEGW_ALLOW_INSECURE_POSTGRES=1".into(),
+            );
+        }
+        return postgres::Client::connect(url, postgres::NoTls)
+            .map_err(|e| format!("postgres connect (NoTls): {e}"));
+    }
+    // Default / require / prefer / verify-* → TLS.
+    let tls = native_tls::TlsConnector::builder()
+        .build()
+        .map_err(|e| format!("tls connector: {e}"))?;
+    let tls = postgres_native_tls::MakeTlsConnector::new(tls);
+    postgres::Client::connect(url, tls).map_err(|e| format!("postgres connect (TLS): {e}"))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PersistKind {
     Memory,
@@ -159,8 +189,7 @@ impl PersistSink {
             .as_ref()
             .ok_or("persist.postgres_url required for postgres backend")?;
         let _guard = self.pg_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut client =
-            postgres::Client::connect(url, postgres::NoTls).map_err(|e| format!("postgres connect: {e}"))?;
+        let mut client = connect_postgres(url)?;
         ensure_schema(&mut client)?;
         f(&mut client)
     }

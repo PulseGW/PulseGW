@@ -174,7 +174,7 @@ fn scim_authorized(state: &AdminAppState, headers: &HeaderMap) -> Result<(), Res
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let bearer = auth.strip_prefix("Bearer ").unwrap_or("");
-    if bearer != scim.token {
+    if !constant_time_eq(bearer.as_bytes(), scim.token.as_bytes()) {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],"detail":"unauthorized"})),
@@ -182,6 +182,17 @@ fn scim_authorized(state: &AdminAppState, headers: &HeaderMap) -> Result<(), Res
             .into_response());
     }
     Ok(())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 #[derive(Deserialize)]

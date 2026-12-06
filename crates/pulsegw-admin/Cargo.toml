@@ -26,6 +26,8 @@ sha2 = { workspace = true }
 rsa = { workspace = true }
 x509-parser = { workspace = true }
 postgres = { workspace = true }
+postgres-native-tls = { workspace = true }
+native-tls = { workspace = true }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
