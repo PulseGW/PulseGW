@@ -182,16 +182,26 @@ impl PersistSink {
 
     fn with_pg<F, T>(&self, f: F) -> Result<T, String>
     where
-        F: FnOnce(&mut postgres::Client) -> Result<T, String>,
+        F: FnOnce(&mut postgres::Client) -> Result<T, String> + Send,
+        T: Send,
     {
         let url = self
             .pg_url
             .as_ref()
             .ok_or("persist.postgres_url required for postgres backend")?;
         let _guard = self.pg_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut client = connect_postgres(url)?;
-        ensure_schema(&mut client)?;
-        f(&mut client)
+        // The sync `postgres` client builds its own Tokio runtime. Calling it on a
+        // worker thread that already has a runtime panics ("runtime within a runtime").
+        // Run connects on a fresh OS thread with no Handle.
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut client = connect_postgres(url)?;
+                ensure_schema(&mut client)?;
+                f(&mut client)
+            })
+            .join()
+            .map_err(|_| "postgres worker thread panicked".to_string())?
+        })
     }
 
     fn load_postgres(&self) -> Result<Vec<ConfigVersion>, String> {
