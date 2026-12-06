@@ -75,6 +75,20 @@ wrk -t4 -c200 -d30s --latency http://127.0.0.1:8080/echo/
 
 On one laptop, `c=200` may hit ephemeral-port / buffer limits (`os error 49` / `55`) and produce `502`s — treat as harness noise unless reproduced on a dedicated load host.
 
+## Sustained soak + metrics
+
+```bash
+# Recommended capacity evidence (10–15 minutes):
+make bench-soak                 # SOAK_Z=10m, c=50, samples every 15s
+
+# Short smoke:
+SOAK_Z=90s make bench-soak
+```
+
+While `oha` runs, the script scrapes authenticated `GET /admin/metrics` and samples gateway RSS / FD counts. Artifacts land in `/tmp/pulsegw-bench-soak/` (`oha.txt`, `samples.tsv`, `metrics_*.txt`).
+
+**Pass hints:** oha status ≈ all `200`; `upstream_errors` / `circuit_open` flat; RSS and FD not climbing unboundedly.
+
 ## Hot-reload chaos
 
 While `oha` is running, repeatedly upsert a route via Admin API:

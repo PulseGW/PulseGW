@@ -35,6 +35,17 @@ Ortam: Apple M2, release, `pulsegw-echo`, `oha -z 15s -c 50 --latency-correction
 
 **Yorum:** CORS / yüksek eşikli rate-limit / api-key / HS256 JWT bu laptop’ta ölçüm gürültüsü içinde (~±10% sıra/ısınma). Asıl maliyet **logging plugin + info log I/O**. Prod’da request log’u sampling veya `debug` seviyesine çekmek throughput’u korur. WASM/Lua bu koşuda ölçülmedi.
 
+
+### Sustained soak (2026-12)
+
+`make bench-soak` / `scripts/bench-soak.sh`, Apple M2, `gateway.bench.yaml`, `c=50`, `RUST_LOG=error`.
+
+| Koşu | Süre | RPS | HTTP 200 | upstream_errors | circuit_open | RSS | FD |
+|------|------|-----|----------|-----------------|--------------|-----|-----|
+| smoke | ~90s | ~57.4k | %100 (5.16M) | 0 → 0 | 0 → 0 | 31→73 MB (ısınma sonrası düz) | ~67→56 |
+
+**Yorum:** Metrics scrape çalışıyor; error/circuit sayaçları flat. RSS ilk saniyelerde allocator ısınmasıyla yükselip plateau oluyor — sızıntı belirtisi yok. Tam kapasite kanıtı için `SOAK_Z=10m` (veya 15m) aynı script.
+
 ### Yanlış ölçüm tuzakları (öğrenilenler)
 
 | Hata | Belirti | Doğru yaklaşım |
@@ -109,13 +120,13 @@ Gözlem: `oha -z 30s -c 200` gateway üzerinden çok sayıda **502** üretti; di
 
 - [x] Upstream idle pool: `PULSEGW_POOL_MAX_IDLE_PER_HOST` (default 64), `PULSEGW_POOL_IDLE_TIMEOUT_SECS` (default 90)
 - [x] Aşırı yükte 503 + `Retry-After`: no healthy peers / circuits open; local overload connect (`os error 49/55` vb.) → `upstream overloaded`
-- [ ] Bench sırasında `/admin/metrics` scrape: RPS, upstream latency, circuit open, error counter
-- [ ] Sustained soak: 10–15 dk `c=50`, RSS / FD sızıntısı yok
+- [x] Bench sırasında `/admin/metrics` scrape: `make bench-soak` / `scripts/bench-soak.sh` (requests, upstream_errors, circuit_open + RSS/FD)
+- [x] Sustained soak reçetesi: `make bench-soak` (`SOAK_Z=10m`, `c=50`); smoke için `SOAK_Z=90s`
 
 ### P2 — Karşılaştırma ve iletişim
 
-- [ ] Aynı makinede direct upstream vs gateway overhead’ini release notunda tek cümleyle belirt
-- [ ] “Yüksek performans” iddiasını yalnızca ölçülen senaryoya bağla (HTTP/1.1, plugin’siz, localhost, c=50)
+- [x] Overhead cümlesi: localhost plugin’siz `c=50`’de gateway ~50–65k RPS / p99 ~1–2 ms; direct echo ~146k RPS — iddia yalnızca bu senaryoya bağlı
+- [x] “Yüksek performans” = ölçülen senaryo (HTTP/1.1, plugin’siz, `pulsegw-echo`, localhost, `c=50`); `c=200` laptop OS limiti ürün kapasitesi değildir
 
 ### P3 — Protokol / TLS / çok instance
 

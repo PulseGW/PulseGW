@@ -4,10 +4,12 @@ ECHO_LISTEN ?= 127.0.0.1:9000
 GATEWAY_CONFIG ?= configs/gateway.bench.yaml
 OHA_CONCURRENCY ?= 50
 OHA_DURATION ?= 30s
+SOAK_Z ?= 10m
+SAMPLE_SECS ?= 15
 # Local-only; override with a real secret if the admin API is exposed.
 export PULSEGW_ADMIN_TOKEN ?= pulsegw-bench-local-token
 
-.PHONY: bench-echo bench-gateway bench-direct bench-plugins help
+.PHONY: bench-echo bench-gateway bench-direct bench-plugins bench-soak help
 
 help:
 	@echo "Targets:"
@@ -15,6 +17,7 @@ help:
 	@echo "  make bench-gateway   Release build of pulsegw with bench config"
 	@echo "  make bench-direct    oha against echo upstream (overhead baseline)"
 	@echo "  make bench-plugins   Plugin cost matrix (oha -z 15s -c 50)"
+	@echo "  make bench-soak      Sustained soak + metrics/RSS/FD (SOAK_Z=$(SOAK_Z))"
 
 bench-echo:
 	cargo build --release -p pulsegw-echo
@@ -32,3 +35,7 @@ bench-direct:
 
 bench-plugins:
 	bash scripts/bench-plugin-matrix.sh
+
+bench-soak:
+	SOAK_Z="$(SOAK_Z)" SAMPLE_SECS="$(SAMPLE_SECS)" OHA_C="$(OHA_CONCURRENCY)" \
+		bash scripts/bench-soak.sh
